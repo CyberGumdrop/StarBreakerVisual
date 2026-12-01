@@ -9,8 +9,8 @@ GitHub.
 
 ## Sections
 
-- [Exporting ships](/wiki/exporting-ships/) — full export workflow
-- [Material system](/wiki/material-system/) — shader families, paint
+- [Exporting ships](./exporting-ships/) — full export workflow
+- [Material system](./material-system/) — shader families, paint
   palettes, and how StarBreaker reconstructs them
-- [P4k format](/wiki/p4k-format/) — what `Data.p4k` contains and how the
+- [P4k format](./p4k-format/) — what `Data.p4k` contains and how the
   archive is laid out

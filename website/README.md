@@ -1,8 +1,6 @@
-# starbreaker.app
+# StarBreakerVisual documentation site
 
-Source for the [starbreaker.app](https://starbreaker.app) website. Built
-with [Astro](https://astro.build) + [Starlight](https://starlight.astro.build),
-deployed to GitHub Pages.
+The StarBreakerVisual documentation site uses Astro and Starlight.
 
 ## Develop
 
@@ -12,7 +10,7 @@ npm install
 npm run dev
 ```
 
-The dev server runs on <http://localhost:4321>.
+Open <http://localhost:4321/StarBreakerVisual/> in development.
 
 ## Build
 
@@ -23,11 +21,9 @@ npm run preview    # serves the built site locally
 
 ## Deploy
 
-Pushes to `main` that touch `website/**` trigger
-`.github/workflows/deploy-website.yml`, which builds the site and publishes
-it to GitHub Pages.
-
-The `public/CNAME` file pins the custom domain to `starbreaker.app`.
+Once GitHub Pages is configured to use GitHub Actions, pushes to `main`
+that touch `website/**` trigger `.github/workflows/deploy-website.yml`.
+The site uses the fork's [GitHub Pages address](https://cybergumdrop.github.io/StarBreakerVisual/).
 
 ## Adding a wiki page
 
