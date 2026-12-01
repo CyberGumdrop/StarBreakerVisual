@@ -8,7 +8,6 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2.12", features = [] }
-tauri-plugin-shell = "2.5"
 tauri-plugin-dialog = "2.8"
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -24,16 +23,20 @@ starbreaker-dds = { workspace = true }
 image = { workspace = true, features = ["png"] }
 tokio = { workspace = true, features = ["rt"] }
 rayon = { workspace = true }
-tauri-plugin-updater = "2.13"
-tauri-plugin-process = "2.4"
 parking_lot = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
 tauri-plugin-log = "2.10"
 tauri-plugin-store = "2.5"
+tauri-plugin-updater = "2.13"
+tauri-plugin-process = "2.4"
 system-theme = "0.3"
 futures-lite = "2"
 filetime = { workspace = true }
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 which = "8"
 include_dir = "0.7"
+glam = "0.34"
+gltf = "1"
+tempfile = "3"
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }

@@ -7,34 +7,48 @@
 //! structs, each describing a named geometry attachment with transform and flags.
 
 use starbreaker_datacore::database::Database;
+use starbreaker_datacore::query::value::Value;
 use starbreaker_datacore::types::Record;
 use starbreaker_p4k::MappedP4k;
 
 use super::datacore_path_to_p4k;
 
+fn query_landing_system<'a>(db: &'a Database<'a>, record: &Record) -> Option<Value<'a>> {
+    let path = db.compile_path::<Value>(
+        record.struct_id(), "Components[VehicleComponentParams].landingSystem",
+    ).ok()?;
+    db.query_single::<Value>(&path, record).ok().flatten()
+}
+
+pub(super) struct LandingFragments<'a> {
+    pub group: &'a str,
+    pub deploy: &'a str,
+    pub retract: &'a str,
+}
+
+/// Names assigned to the gear's deploy and retract transitions by DataCore.
+pub(super) fn query_landing_fragments<'a>(db: &'a Database<'a>, record: &Record) -> Option<LandingFragments<'a>> {
+    let Value::Object { fields, .. } = query_landing_system(db, record)? else { return None };
+    let field = |key| fields.iter().find_map(|(name, value)| {
+        match value {
+            Value::String(text) if *name == key && !text.is_empty() => Some(*text),
+            _ => None,
+        }
+    });
+    Some(LandingFragments {
+        group: field("fragment")?,
+        deploy: field("fragmentDeploy")?,
+        retract: field("fragmentRetract")?,
+    })
+}
 
 /// Query landing gear geometry paths + bone names from VehicleLandingGearSystem.
 ///
 /// `VehicleComponentParams.landingSystem` is a Reference to a `VehicleLandingGearSystem` record.
 /// That record has `gears[]`, each with a geometry path (.skin) and a bone name.
 pub(crate) fn query_landing_gear(db: &Database, record: &Record) -> Vec<(String, String)> {
-    // Step 1: Get the landingSystem reference (a Record pointer).
-    use starbreaker_datacore::query::value::Value;
-    let Ok(compiled) = db.compile_path::<Value>(
-        record.struct_id(),
-        "Components[VehicleComponentParams].landingSystem",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(values) = db.query::<Value>(&compiled, record) else {
-        return Vec::new();
-    };
-    if values.is_empty() {
-        return Vec::new();
-    }
     // landingSystem is a Reference that auto-resolves to an Object containing gears[].
-    let Value::Object { fields, .. } = &values[0] else {
-        log::debug!("landing gear: landingSystem not an Object");
+    let Some(Value::Object { fields, .. }) = query_landing_system(db, record) else {
         return Vec::new();
     };
     let Some(Value::Array(gears_arr)) = fields.iter().find(|(k, _)| *k == "gears").map(|(_, v)| v) else {

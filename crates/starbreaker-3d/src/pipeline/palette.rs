@@ -197,14 +197,14 @@ pub(crate) fn resolve_paint_override(
 }
 
 /// Enumerate all available paint variants for a ship entity by inspecting every
-/// SubGeometry entry that carries a @Tag.  For each entry we read the variant's
-/// material path and load the MTL file, then derive a stable `paint/…` ID from
+/// SubGeometry entry that carries a @Tag. For each entry we read the variant's
+/// material path and load the MTL file if an archive was supplied, then derive a stable palette ID from
 /// the sanitized tag string.  Entries without a tag (the default material) are
 /// skipped.  Duplicate tags (some entities repeat SubGeometry entries) are
 /// de-duplicated.
-pub(crate) fn enumerate_paint_variants_for_entity(
+pub fn enumerate_paint_variants_for_entity(
     db: &Database,
-    p4k: &MappedP4k,
+    p4k: Option<&MappedP4k>,
     entity_record: &Record,
     display_names: &HashMap<String, String>,
 ) -> Vec<mtl::PaintVariant> {
@@ -256,7 +256,7 @@ pub(crate) fn enumerate_paint_variants_for_entity(
                 .map(|p| datacore_path_to_p4k(p));
 
             // Load the material file for this variant using the backslash P4K path.
-            let materials = p4k_mtl_path.as_deref().and_then(|p| try_load_mtl(p4k, p));
+            let materials = p4k.zip(p4k_mtl_path.as_deref()).and_then(|(p4k, p)| try_load_mtl(p4k, p));
 
             // Store forward-slash version for output.
             let material_path = p4k_mtl_path.map(|p| p.replace('\\', "/"));
@@ -754,7 +754,8 @@ fn parse_localization(data: &[u8]) -> HashMap<String, String> {
     map
 }
 
-pub(crate) fn build_paint_display_name_map(
+/// Associate paint tags with the localized names of their DataCore items.
+pub fn build_paint_display_name_map(
     db: &Database,
     localization: &HashMap<String, String>,
 ) -> HashMap<String, String> {

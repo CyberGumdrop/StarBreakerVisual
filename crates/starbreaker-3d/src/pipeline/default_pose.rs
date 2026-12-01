@@ -1,10 +1,12 @@
-//! Default-pose bake: `apply_default_animation_pose_for_skel` poses a skeleton at the final
-//! frame of the first `default_animation_tags` event its `.chrparams` declares. The event's
-//! animation data is resolved by the same rule as the exported clips (`clips_for_caf_path`).
+//! Resolve final-frame poses from rig events and bake them into skeleton bones or
+//! rigid geometry nodes. CAF paths resolve through the same rule as exported clips.
+
+use std::collections::HashMap;
 
 use starbreaker_p4k::MappedP4k;
 
-use super::{ExportOptions, datacore_path_to_p4k};
+use super::{ExportOptions, datacore_path_to_p4k, mat3x4_from_mat4, mat4_from_mat3x4};
+use crate::{animation::BonePose, nmc::NodeMeshCombo};
 
 /// Look up a `.chrparams` for the given skeleton path, find an animation
 /// matching one of `opts.default_animation_tags`, and bake its final-frame
@@ -18,55 +20,99 @@ pub(super) fn apply_default_animation_pose_for_skel(
     bones: &mut [crate::skeleton::Bone],
     opts: &ExportOptions,
 ) -> usize {
-    // Derive the .chrparams path: replace .chr/.skin extension with .chrparams.
-    let chrparams_path = match swap_extension(skel_path, "chrparams") {
-        Some(p) => p,
-        None => return 0,
+    let Some(cp) = read_chrparams(p4k, skel_path) else {
+        return 0;
     };
+    let Some(tag) = opts
+        .default_animation_tags
+        .iter()
+        .find(|tag| cp.animations.contains_key(*tag))
+    else {
+        return 0;
+    };
+    let pose = load_event_pose(p4k, &cp, std::slice::from_ref(tag));
+    crate::animation::apply_pose_to_skeleton(bones, &pose)
+}
+
+/// Read the animation event declarations associated with a geometry rig.
+pub(super) fn read_chrparams(
+    p4k: &MappedP4k,
+    skel_path: &str,
+) -> Option<crate::chrparams::ChrParams> {
+    let chrparams_path = swap_extension(skel_path, "chrparams")?;
     let p4k_path = datacore_path_to_p4k(&chrparams_path);
-    let bytes = match p4k
-        .entry_case_insensitive(&p4k_path)
-        .and_then(|entry| p4k.read(entry).ok())
-    {
-        Some(b) => b,
-        None => return 0,
-    };
-    let cp = match crate::chrparams::ChrParams::from_bytes(&bytes) {
-        Ok(cp) => cp,
+    let entry = p4k.entry_case_insensitive(&p4k_path)?;
+    let bytes = p4k.read(entry).ok()?;
+    match crate::chrparams::ChrParams::from_bytes(&bytes) {
+        Ok(cp) => Some(cp),
         Err(e) => {
             log::warn!("[anim] failed to parse {chrparams_path}: {e}");
-            return 0;
-        }
-    };
-    // Pick the first matching animation tag.
-    let mut tag_match: Option<(&str, String)> = None;
-    for tag in &opts.default_animation_tags {
-        if let Some(p) = cp.animations.get(tag) {
-            tag_match = Some((tag.as_str(), p.clone()));
-            break;
+            None
         }
     }
-    let (_tag, caf_path) = match tag_match {
-        Some(t) => t,
-        None => return 0,
-    };
+}
+
+pub(super) fn load_event_pose(
+    p4k: &MappedP4k,
+    cp: &crate::chrparams::ChrParams,
+    tags: &[String],
+) -> HashMap<u32, BonePose> {
     // The event plays the CAF its path names, resolved as for the exported clips: the
     // tracks-database entry of that name, else the loose file.
-    let db = match crate::animation::extraction::load_tracks_database(p4k, &cp, false) {
+    let db = match crate::animation::extraction::load_tracks_database(p4k, cp, false) {
         Ok(db) => db,
         Err(e) => {
-            log::warn!("[anim] no default pose for {chrparams_path}: {e}");
-            return 0;
+            log::warn!("[anim] could not load pose tracks: {e}");
+            return HashMap::new();
         }
     };
-    let clips = crate::animation::matching::clips_for_caf_path(&db, &caf_path, |path| {
-        crate::animation::extraction::loose_caf_clips(p4k, path, false)
-    });
-    let mut pose = std::collections::HashMap::new();
-    for clip in &clips {
-        pose.extend(crate::animation::clip_final_pose(clip));
+    let mut pose = HashMap::new();
+    for caf_path in tags.iter().filter_map(|tag| cp.animations.get(tag)) {
+        let clips = crate::animation::matching::clips_for_caf_path(&db, caf_path, |path| {
+            crate::animation::extraction::loose_caf_clips(p4k, path, false)
+        });
+        for clip in &clips {
+            for (bone, keyed) in crate::animation::clip_final_pose(clip) {
+                let combined = pose.entry(bone).or_insert(keyed);
+                combined.position = keyed.position.or(combined.position);
+                combined.rotation = keyed.rotation.or(combined.rotation);
+            }
+        }
     }
-    crate::animation::apply_pose_to_skeleton(bones, &pose)
+    pose
+}
+
+/// CGA rigs use NMC nodes for rigid animation in place of CompiledBones.
+/// Keep the authored hierarchy and preserve scale and unkeyed local components.
+pub(super) fn apply_pose_to_nmc(nmc: &mut NodeMeshCombo, pose: &HashMap<u32, BonePose>) -> usize {
+    let mut updated = 0;
+    for node in &mut nmc.nodes {
+        let Some(keyed) = pose.get(&crate::animation::bone_name_hash(&node.name)) else {
+            continue;
+        };
+        let mut local = mat4_from_mat3x4(&node.bone_to_world);
+        if node.bone_to_world == [[0.0; 4]; 3] {
+            local = glam::Mat4::IDENTITY;
+        }
+        if let Some([w, x, y, z]) = keyed.rotation {
+            let source = glam::Mat3::from_mat4(local);
+            let scale = glam::Vec3::new(
+                source.x_axis.length().copysign(source.determinant()),
+                source.y_axis.length(),
+                source.z_axis.length(),
+            );
+            let rotation = glam::Mat3::from_quat(glam::Quat::from_xyzw(x, y, z, w));
+            local.x_axis = (rotation.x_axis * scale.x).extend(0.0);
+            local.y_axis = (rotation.y_axis * scale.y).extend(0.0);
+            local.z_axis = (rotation.z_axis * scale.z).extend(0.0);
+        }
+        if let Some(position) = keyed.position {
+            local.w_axis = glam::Vec3::from_array(position).extend(1.0);
+        }
+        node.bone_to_world = mat3x4_from_mat4(local);
+        updated += 1;
+    }
+    updated
 }
 
 /// Replace the file extension of `path` with `new_ext` (no leading dot).
@@ -124,5 +170,42 @@ mod tests {
         assert_eq!(updated, 1);
         assert_eq!(bones[0].local_position, [8.0, 0.0, 0.0]);
         assert_eq!(bones[1].local_position, [0.0; 3]);
+    }
+
+    #[test]
+    fn finishes_a_rigid_cga_pose_from_a_loose_caf() {
+        let archive = MappedP4k::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/clip_catalogue/rigs.zip"),
+        )
+        .unwrap();
+        let cp = read_chrparams(&archive, "Objects/synthetic/loose.cga").unwrap();
+        let mut nmc = NodeMeshCombo {
+            nodes: vec![crate::nmc::NmcNode {
+                name: "synthetic_latch".into(),
+                parent_index: Some(1),
+                bone_to_world: [
+                    [1.0, 0.0, 0.0, 3.0],
+                    [0.0, 2.0, 0.0, 2.0],
+                    [0.0, 0.0, 1.0, 1.0],
+                ],
+                world_to_bone: [[0.0; 4]; 3],
+                scale: [1.0, 2.0, 1.0],
+                geometry_type: 0,
+                properties: Default::default(),
+            }],
+            material_indices: vec![0],
+        };
+        let pose = load_event_pose(&archive, &cp, &["latch_cycle".into()]);
+        assert_eq!(apply_pose_to_nmc(&mut nmc, &pose), 1);
+        assert_eq!(nmc.nodes[0].parent_index, Some(1));
+        assert_eq!(
+            nmc.nodes[0].bone_to_world,
+            [
+                [1.0, 0.0, 0.0, 8.0],
+                [0.0, 2.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ]
+        );
     }
 }

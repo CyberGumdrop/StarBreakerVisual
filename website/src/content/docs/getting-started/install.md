@@ -1,21 +1,24 @@
 ---
 title: Install
-description: Install StarBreaker on Windows or Linux.
+description: Install StarBreakerVisual and open your Star Citizen archive.
 ---
 
-Grab the latest release from [GitHub](https://github.com/diogotr7/StarBreaker/releases/latest).
-Each release has the CLI for Windows (`starbreaker-cli-<version>-windows-x86_64.zip`)
-and Linux (`starbreaker-cli-<version>-linux-x86_64.tar.gz`), plus installers for the
-desktop app. Unpack the CLI anywhere.
+On Windows, download the `*-setup.exe`, run it, and launch **StarBreakerVisual**
+from the Start menu. Open your Star Citizen archive using **Browse for Data.p4k**
+if the app doesn't find it automatically. [StarBreakerVisual releases](https://github.com/CyberGumdrop/StarBreakerVisual/releases/latest)
+
+The release workflow also builds a Linux AppImage and archives of the
+`starbreaker` command-line tool for Windows and Linux. Unpack the CLI archive
+if you want to run the commands in this guide.
 
 ## Requirements
 
 - Windows 10 / 11, or Linux x86_64
 - A legitimate Star Citizen install (you need your own `Data.p4k`)
 
-StarBreaker finds `Data.p4k` in the standard RSI install locations (on Linux, the
-LUG Wine/Proton prefix under `~/Games/star-citizen`). Set `SC_DATA_P4K` only to
-use a different archive, such as a PTU build or a copy elsewhere.
+The CLI searches the standard RSI install locations, including the LUG
+Wine/Proton prefix under `~/Games/star-citizen` on Linux. Use `--p4k` on
+commands that accept it to select a different archive.
 
 ## Verifying the install
 

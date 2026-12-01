@@ -24,7 +24,7 @@ static ADDON_FILES: Dir<'_> =
 /// (`tasklist`, `blender.exe --version`, …) briefly flashes a CMD window —
 /// the export view triggers several of these on mount, which is the
 /// "horrible experience" the addon-installer UX was trying to avoid.
-fn quiet_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
+pub(crate) fn quiet_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
     let cmd = Command::new(program);
     #[cfg(target_os = "windows")]
     {
@@ -161,15 +161,34 @@ pub fn get_system_theme() -> SystemPalette {
 }
 
 /// Discover all Data.p4k installations across channels.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveLocations {
+    installations: Vec<DiscoverResult>,
+    default_path: Option<String>,
+    browse_path: Option<String>,
+}
+
 #[tauri::command]
-pub fn discover_p4k() -> Vec<DiscoverResult> {
-    starbreaker_common::discover::find_all_p4k()
+pub fn discover_p4k() -> ArchiveLocations {
+    let default = cfg!(windows).then(|| {
+        PathBuf::from(starbreaker_common::discover::DEFAULT_ROOT).join("LIVE").join("Data.p4k")
+    });
+    let browse_path = default.as_deref().and_then(|path| {
+        path.ancestors().find(|candidate| candidate.exists())
+    }).map(|path| path.to_string_lossy().into_owned());
+    let installations = starbreaker_common::discover::find_all_p4k()
         .into_iter()
         .map(|d| DiscoverResult {
             path: d.path.to_string_lossy().into_owned(),
             source: d.source,
         })
-        .collect()
+        .collect();
+    ArchiveLocations {
+        installations,
+        default_path: default.map(|path| path.to_string_lossy().into_owned()),
+        browse_path,
+    }
 }
 
 /// Open a P4k file and store it in managed state.
@@ -222,8 +241,12 @@ pub async fn open_p4k(
     let total_bytes: u64 = mapped.entries().iter().map(|e| e.uncompressed_size).sum();
     let arc_p4k = Arc::new(mapped);
 
-    *state.p4k.lock() = Some(arc_p4k);
-    *state.dcb_bytes.lock() = Some(dcb_bytes);
+    {
+        let mut p4k = state.p4k.lock();
+        let mut dcb = state.dcb_bytes.lock();
+        *p4k = Some(arc_p4k);
+        *dcb = Some(dcb_bytes.into());
+    }
     *state.localization.lock() = loc_map;
     *state.record_index.lock() = Some(record_index);
 
@@ -463,6 +486,13 @@ fn find_blender_binary_candidates(addons_path: &Path) -> Vec<PathBuf> {
     }
 
     candidates.into_iter().filter(|p| p.is_file()).collect()
+}
+
+/// Find an installed Blender for local, headless mesh preparation.
+pub(crate) fn blender_for_printing() -> Option<PathBuf> {
+    which::which("blender")
+        .ok()
+        .or_else(|| find_blender_binary_candidates(Path::new("")).into_iter().next())
 }
 
 /// Run `blender --version` and parse the version string from stdout.
@@ -849,6 +879,9 @@ pub struct EntityDto {
     /// Covers AI, template, unmanned, and other non-player variants.
     pub is_npc_or_internal: bool,
     pub armor_type: Option<String>,
+    pub attach_type: Option<String>,
+    pub source_path: String,
+    pub vehicle_definition: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -889,8 +922,12 @@ pub async fn scan_categories(state: State<'_, AppState>) -> Result<Vec<CategoryD
             "EntityClassDefinition.StaticEntityClassData[EAEntityDataParams].inclusionMode",
         ).optional()?;
 
-        let armor_compiled = db.compile_rooted::<String>(
+        let attach_type_compiled = db.compile_rooted::<String>(
             "EntityClassDefinition.Components[SAttachableComponentParams].AttachDef.Type",
+        ).optional()?;
+
+        let vehicle_definition_compiled = db.compile_rooted::<String>(
+            "EntityClassDefinition.Components[VehicleComponentParams].vehicleDefinition",
         ).optional()?;
 
         let mut ships = Vec::new();
@@ -905,7 +942,9 @@ pub async fn scan_categories(state: State<'_, AppState>) -> Result<Vec<CategoryD
 
             let name = db.resolve_string2(record.name_offset).to_string();
             let file_path = db.resolve_string(record.file_name_offset);
-            let file_path_lower = file_path.to_lowercase();
+            let file_path_lower = file_path.replace('\\', "/").to_ascii_lowercase();
+            let is_ship = file_path_lower.contains("entities/spaceships");
+            let is_ground_vehicle = file_path_lower.contains("entities/groundvehicles");
 
             // Look up localized display name from DataCore's localization key.
             // The record stores e.g. "@item_Namebehr_pistol_ballistic_01" — strip
@@ -935,23 +974,36 @@ pub async fn scan_categories(state: State<'_, AppState>) -> Result<Vec<CategoryD
                     _ => false,
                 });
 
+            let attach_type = attach_type_compiled.as_ref()
+                .map(|query| db.query_single::<String>(query, record))
+                .transpose()?
+                .flatten();
+            let vehicle_definition = if is_ship || is_ground_vehicle {
+                vehicle_definition_compiled.as_ref()
+                    .map(|query| db.query_single::<String>(query, record))
+                    .transpose()?
+                    .flatten()
+                    .filter(|definition| !definition.trim().is_empty())
+            } else {
+                None
+            };
             let info = EntityDto {
                 name,
                 id: format!("{}", record.id),
                 display_name,
                 is_npc_or_internal,
-                armor_type: armor_compiled.as_ref()
-                    .map(|query| db.query_single::<String>(query, record))
-                    .transpose()?
-                    .flatten()
+                armor_type: attach_type.as_deref()
                     .and_then(|kind| kind.strip_prefix("Char_Armor_")
                         .filter(|part| !part.is_empty())
                         .map(|part| part.replace('_', " "))),
+                attach_type,
+                source_path: file_path.to_string(),
+                vehicle_definition,
             };
 
-            if file_path_lower.contains("entities/spaceships") {
+            if is_ship {
                 ships.push(info);
-            } else if file_path_lower.contains("entities/groundvehicles") {
+            } else if is_ground_vehicle {
                 ground_vehicles.push(info);
             } else if file_path_lower.contains("weapon") {
                 weapons.push(info);
@@ -1687,6 +1739,7 @@ pub async fn export_socpaks(
             include_animations: false,
             apply_default_animation_pose: false,
             default_animation_tags: vec!["landing_gear_extend".to_string()],
+            model_pose_events: Default::default(),
             decomposed_package_subdir: None,
             ui_only_files: false,
             socpak_path_filter: request.socpak_path_filter.as_ref().map(normalize_socpak_path_filter),
@@ -1972,6 +2025,7 @@ pub async fn start_export(
         include_animations: request.include_animations,
         apply_default_animation_pose: !request.include_animations,
         default_animation_tags: vec!["landing_gear_extend".to_string()],
+        model_pose_events: Default::default(),
         ui_only_files: false,
         decomposed_package_subdir: None,
         socpak_path_filter: None,

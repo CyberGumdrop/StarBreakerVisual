@@ -3,8 +3,8 @@
 //! Orchestrates the full bundled and decomposed export pipeline: resolves the
 //! loadout, exports the root entity and landing gear, flattens child attachments,
 //! discovers interiors, preloads meshes and textures, then calls the GLB writer
-//! (or decomposed writer) with all assembled inputs. Also contains
-//! `assemble_glb_with_loadout` (thin wrapper) and `path_is_shield_related`.
+//! (or decomposed writer) with all assembled inputs. Also supports selecting a
+//! livery for bundled previews and provides `path_is_shield_related`.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -69,6 +69,37 @@ pub fn assemble_glb_with_loadout_with_progress(
     existing_interior_assets: Option<&crate::decomposed::ExistingInteriorAssetMap>,
     existing_asset_loader: Option<&(dyn Fn(&str) -> Option<Vec<u8>> + Sync)>,
 ) -> Result<ExportResult, Error> {
+    assemble(db, p4k, record, tree, opts, progress, existing_asset_paths,
+        existing_interior_assets, existing_asset_loader, None)
+}
+
+/// Assemble a bundled preview using the selected palette and material set.
+pub fn assemble_glb_with_livery(
+    db: &Database,
+    p4k: &MappedP4k,
+    record: &Record,
+    tree: &starbreaker_datacore::loadout::LoadoutTree,
+    opts: &ExportOptions,
+    livery: &mtl::PaintVariant,
+) -> Result<ExportResult, Error> {
+    if opts.kind != ExportKind::Bundled {
+        return Err(Error::Other("Livery previews require a bundled export".into()));
+    }
+    assemble(db, p4k, record, tree, opts, None, None, None, None, Some(livery))
+}
+
+fn assemble(
+    db: &Database,
+    p4k: &MappedP4k,
+    record: &Record,
+    tree: &starbreaker_datacore::loadout::LoadoutTree,
+    opts: &ExportOptions,
+    progress: Option<&Progress>,
+    existing_asset_paths: Option<&HashSet<String>>,
+    existing_interior_assets: Option<&crate::decomposed::ExistingInteriorAssetMap>,
+    existing_asset_loader: Option<&(dyn Fn(&str) -> Option<Vec<u8>> + Sync)>,
+    livery: Option<&mtl::PaintVariant>,
+) -> Result<ExportResult, Error> {
     const LOADOUT_STAGE_START: f32 = 0.005;
     const ROOT_EXPORT_STAGE_START: f32 = 0.03;
     const FLATTEN_STAGE_START: f32 = 0.05;
@@ -115,17 +146,22 @@ pub fn assemble_glb_with_loadout_with_progress(
     let paint_display_names = build_paint_display_name_map(db, &localization);
 
     // Export root entity (mesh + textures).
+    let root_opts = if opts.kind == ExportKind::Bundled && payload_opts.material_mode.include_textures() {
+        ExportOptions { material_mode: MaterialMode::Colors, ..payload_opts.clone() }
+    } else {
+        payload_opts.clone()
+    };
     let (
         mut root_mesh,
         root_mtl,
-        root_tex,
+        _,
         exported_root_nmc,
         mut root_palette,
         geometry_path,
         material_path,
         root_bones,
         root_skeleton_source_path,
-    ) = export_entity_payload(db, p4k, record, &payload_opts)?;
+    ) = export_entity_payload(db, p4k, record, &root_opts)?;
     let root_nmc = select_root_nmc(resolved.nmc, exported_root_nmc);
     log::info!(
         "[timing] export_entity_payload: {:.2}s",
@@ -144,8 +180,15 @@ pub fn assemble_glb_with_loadout_with_progress(
 
     // Check for equipped paint item and resolve its SubGeometry palette/material override.
     let phase_start = Instant::now();
-    let (mut root_palette, mut root_mtl) =
-        resolve_paint_override(db, p4k, record, &tree.root, root_palette, root_mtl);
+    let (mut root_palette, mut root_mtl) = if let Some(livery) = livery {
+        let materials = livery.material_path.as_deref().map(|path| {
+            try_load_mtl(p4k, &datacore_path_to_p4k(path))
+                .ok_or_else(|| Error::Other(format!("Cannot load livery material {path}")))
+        }).transpose()?;
+        (livery.palette.clone().or(root_palette), materials.or(root_mtl))
+    } else {
+        resolve_paint_override(db, p4k, record, &tree.root, root_palette, root_mtl)
+    };
     // The paint's material set serves the mesh's slots the engine's way too.
     if let Some(mtl) = root_mtl.as_mut() {
         crate::material_slots::resolve_material_slots(&mut root_mesh, mtl, || {
@@ -466,7 +509,7 @@ pub fn assemble_glb_with_loadout_with_progress(
             populate_palette_display_name(palette, &paint_display_names);
         }
         let paint_variants =
-            enumerate_paint_variants_for_entity(db, p4k, record, &paint_display_names);
+            enumerate_paint_variants_for_entity(db, Some(p4k), record, &paint_display_names);
         let decomposed_progress =
             progress.map(|progress| progress.sub(ASSEMBLY_STAGE_START, ASSEMBLY_STAGE_END));
 
@@ -532,6 +575,16 @@ pub fn assemble_glb_with_loadout_with_progress(
 
     let glb_progress =
         progress.map(|progress| progress.sub(ASSEMBLY_STAGE_START, ASSEMBLY_STAGE_END));
+    let root_tex = if opts.material_mode.include_textures() {
+        // The writer tints root hull layers with glTF factors. The stencil
+        // texture itself comes from the effective palette after paint resolution.
+        root_mtl.as_ref().map(|materials| load_material_textures_with_palettes(
+            p4k, materials, (None, root_palette.as_ref()), opts.texture_mip, &mut PngCache::new(),
+            opts.material_mode.include_normals(), opts.material_mode.experimental(),
+        ))
+    } else {
+        None
+    };
     let phase_start = Instant::now();
     let glb = crate::gltf::write_glb_with_progress(
         crate::gltf::GlbInput {

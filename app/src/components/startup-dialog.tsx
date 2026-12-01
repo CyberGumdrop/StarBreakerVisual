@@ -1,14 +1,14 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useAppStore } from "../stores/app-store";
-import { discoverP4k, openP4k, browseP4k, onLoadProgress } from "../lib/commands";
+import { discoverP4k, openP4k, browseP4k, onLoadProgress, type ArchiveLocations } from "../lib/commands";
 
 export function StartupScreen() {
   const loading = useAppStore((s) => s.loading);
   const loadingProgress = useAppStore((s) => s.loadingProgress);
   const loadingMessage = useAppStore((s) => s.loadingMessage);
   const error = useAppStore((s) => s.error);
-  const discoveries = useAppStore((s) => s.discoveries);
-  const setDiscoveries = useAppStore((s) => s.setDiscoveries);
+  const [locations, setLocations] = useState<ArchiveLocations>();
+  const discoveries = locations?.installations ?? [];
   const setLoading = useAppStore((s) => s.setLoading);
   const setProgress = useAppStore((s) => s.setProgress);
   const setLoaded = useAppStore((s) => s.setLoaded);
@@ -16,37 +16,47 @@ export function StartupScreen() {
   const clearError = useAppStore((s) => s.clearError);
   const recentCustomPaths = useAppStore((s) => s.recentCustomPaths);
   const addRecentCustomPath = useAppStore((s) => s.addRecentCustomPath);
+  const canCancel = useAppStore((s) => s.p4kPath !== null);
+  const cancel = useAppStore((s) => s.cancelArchivePicker);
 
-  const hasDiscovered = useRef(false);
-
-  useEffect(() => {
-    if (hasDiscovered.current) return;
-    hasDiscovered.current = true;
-    discoverP4k().then(setDiscoveries);
-  }, [setDiscoveries]);
-
-  const handleLoad = async (path: string, source: string) => {
+  const handleLoad = useCallback(async (path: string, source: string) => {
     clearError();
     setLoading(true);
     setProgress(0, "Opening P4k...");
 
-    const unlisten = await onLoadProgress((progress) => {
-      setProgress(progress.fraction, progress.message);
-    });
-
+    let unlisten: (() => void) | undefined;
     try {
+      unlisten = await onLoadProgress((progress) => {
+        setProgress(progress.fraction, progress.message);
+      });
       const info = await openP4k(path);
       setLoaded(path, source, info.entry_count, info.total_bytes);
     } catch (err) {
       setError(String(err));
     } finally {
-      unlisten();
+      unlisten?.();
     }
-  };
+  }, [clearError, setLoading, setProgress, setLoaded, setError]);
+
+  useEffect(() => {
+    let active = true;
+    discoverP4k().then((result) => {
+      if (!active) return;
+      const preferred = result.installations.find(({ path, source }) =>
+        source === "LIVE" && path === result.defaultPath);
+      if (preferred && !canCancel) void handleLoad(preferred.path, preferred.source);
+      setLocations(result);
+    }, (reason) => {
+      if (!active) return;
+      setError(String(reason));
+      setLocations({ installations: [], defaultPath: null, browsePath: null });
+    });
+    return () => { active = false; };
+  }, [canCancel, handleLoad, setError]);
 
   const handleBrowse = async () => {
     clearError();
-    const path = await browseP4k();
+    const path = await browseP4k(locations?.browsePath ?? undefined);
     if (path) {
       addRecentCustomPath(path);
       await handleLoad(path, "custom");
@@ -58,7 +68,7 @@ export function StartupScreen() {
       <div className="w-[480px]">
         {/* Header */}
         <div className="text-center mb-8">
-          <h1 className="text-2xl font-bold text-primary mb-2">StarBreaker</h1>
+          <h1 className="text-2xl font-bold text-primary mb-2">StarBreakerVisual</h1>
           <p className="text-sm text-text-dim">Star Citizen Data Explorer</p>
         </div>
 
@@ -86,7 +96,7 @@ export function StartupScreen() {
         )}
 
         {/* Channel buttons */}
-        {!loading && (
+        {!loading && locations && (
           <div className="flex flex-col gap-3">
             {discoveries.length > 0 && (
               <>
@@ -95,7 +105,7 @@ export function StartupScreen() {
                 </p>
                 {discoveries.map((d) => (
                   <button
-                    key={d.source}
+                    key={d.path}
                     onClick={() => handleLoad(d.path, d.source)}
                     className="flex items-center gap-4 p-4 bg-bg-alt border border-border rounded-lg
                                hover:border-primary/50 hover:bg-primary/5 transition-colors
@@ -124,8 +134,9 @@ export function StartupScreen() {
             {discoveries.length === 0 && (
               <div className="p-4 bg-bg-alt border border-border rounded-lg text-center">
                 <p className="text-sm text-text-dim">
-                  No Star Citizen installations detected.
+                  {locations.defaultPath ? "No Star Citizen installation found at the default location." : "No Star Citizen installations detected."}
                 </p>
+                {locations.defaultPath && <p className="mt-2 break-all font-mono text-xs text-text-dim">{locations.defaultPath}</p>}
               </div>
             )}
 
@@ -161,6 +172,8 @@ export function StartupScreen() {
             >
               Browse for Data.p4k...
             </button>
+            {canCancel && <button type="button" onClick={cancel}
+              className="cursor-pointer p-2 text-sm text-text-sub hover:text-text">Back to current archive</button>}
           </div>
         )}
       </div>

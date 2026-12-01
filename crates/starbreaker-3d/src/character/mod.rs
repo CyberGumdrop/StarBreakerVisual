@@ -125,6 +125,28 @@ pub fn chf_to_character_glb(
     animation: &clips::CharacterAnimation<'_>,
     loadout: &[loadout::LoadoutEntry],
 ) -> Result<Vec<u8>, CharacterError> {
+    chf_character_rig(chf_bytes, p4k, db, animation, loadout)?.to_glb()
+}
+
+/// The default-pose character and its outfit with textures for the asset viewer.
+pub fn chf_to_character_preview_glb(
+    chf_bytes: &[u8],
+    p4k: &MappedP4k,
+    db: &starbreaker_datacore::Database,
+    loadout: &[loadout::LoadoutEntry],
+    texture_mip: u32,
+) -> Result<Vec<u8>, CharacterError> {
+    chf_character_rig(chf_bytes, p4k, db, &clips::CharacterAnimation::default(), loadout)?
+        .write_glb(Some(p4k), texture_mip)
+}
+
+fn chf_character_rig(
+    chf_bytes: &[u8],
+    p4k: &MappedP4k,
+    db: &starbreaker_datacore::Database,
+    animation: &clips::CharacterAnimation<'_>,
+    loadout: &[loadout::LoadoutEntry],
+) -> Result<shared::CharacterRig, CharacterError> {
     let chf_file = starbreaker_chf::ChfFile::from_chf(chf_bytes)?;
     let chf = chf_file.parse().map_err(|e| CharacterError::Chf(e.into()))?;
     let items = items::load_head_items(
@@ -133,7 +155,7 @@ pub fn chf_to_character_glb(
     );
     let assets = identity_context::HeadAssets::load(p4k, chf.dna.gender_hash, chf.dna.variant_hash)?;
     let outfit = outfit::Outfit::load(p4k, db, &chf, loadout);
-    assets.character_rig(&chf.dna, &items, &outfit, animation)?.to_glb()
+    assets.character_rig(&chf.dna, &items, &outfit, animation)
 }
 
 /// A character's gender: picks gendered meshes (DataCore sub-geometry tags

@@ -13,7 +13,7 @@ use crate::datacore_commands::RecordEntry;
 
 pub struct AppState {
     pub p4k: Mutex<Option<Arc<MappedP4k>>>,
-    pub dcb_bytes: Mutex<Option<Vec<u8>>>,
+    pub dcb_bytes: Mutex<Option<Arc<[u8]>>>,
     pub export_cancel: Arc<AtomicBool>,
     /// Localization strings from Data\Localization\english\global.ini.
     /// Keys are lowercase for case-insensitive lookup.

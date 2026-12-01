@@ -59,5 +59,5 @@ View sidebar (N-panel).
 ## Troubleshooting
 
 If meshes are missing or materials look wrong, see the
-[material system](/wiki/material-system/) page — the most common cause is
+[material system](../material-system/) page — the most common cause is
 a shader family that hasn't been mapped yet.

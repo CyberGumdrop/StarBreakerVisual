@@ -1,9 +1,8 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { DiscoverResult } from "../lib/commands";
 import { tauriStorage } from "../lib/tauri-storage";
 
-export type AppMode = "p4k" | "datacore" | "export" | "armor" | "socpak-export" | "audio" | "character";
+export type AppMode = "assets" | "p4k" | "datacore" | "export" | "armor" | "socpak-export" | "audio" | "character";
 
 interface AppState {
   mode: AppMode;
@@ -20,9 +19,6 @@ interface AppState {
   entryCount: number;
   totalBytes: number;
 
-  discoveries: DiscoverResult[];
-  setDiscoveries: (discoveries: DiscoverResult[]) => void;
-
   // Persisted: custom paths the user has opened before
   recentCustomPaths: string[];
   addRecentCustomPath: (path: string) => void;
@@ -32,6 +28,8 @@ interface AppState {
   setLoaded: (path: string, source: string, entryCount: number, totalBytes: number) => void;
   setError: (error: string) => void;
   clearError: () => void;
+  chooseArchive: () => void;
+  cancelArchivePicker: () => void;
 }
 
 type PersistedAppState = Pick<AppState, "recentCustomPaths">;
@@ -39,7 +37,7 @@ type PersistedAppState = Pick<AppState, "recentCustomPaths">;
 export const useAppStore = create<AppState>()(
   persist<AppState, [], [], PersistedAppState>(
     (set) => ({
-      mode: "p4k",
+      mode: "assets",
       setMode: (mode) => set({ mode }),
 
       hasData: false,
@@ -53,8 +51,6 @@ export const useAppStore = create<AppState>()(
       entryCount: 0,
       totalBytes: 0,
 
-      discoveries: [],
-      setDiscoveries: (discoveries) => set({ discoveries }),
 
       recentCustomPaths: [],
       addRecentCustomPath: (path) =>
@@ -83,6 +79,8 @@ export const useAppStore = create<AppState>()(
       setError: (error) =>
         set({ error, loading: false, loadingProgress: 0, loadingMessage: "" }),
       clearError: () => set({ error: null }),
+      chooseArchive: () => set({ hasData: false, error: null }),
+      cancelArchivePicker: () => set((current) => ({ hasData: current.p4kPath !== null, error: null })),
     }),
     {
       name: "app",

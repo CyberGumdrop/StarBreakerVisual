@@ -1,10 +1,10 @@
-# StarBreaker
+# StarBreakerVisual
 
-[Download latest release](https://github.com/diogotr7/StarBreaker/releases/latest)
+**StarBreakerVisual is a fork of the original StarBreaker project.** StarBreaker's contributors built the toolkit for reading and extracting Star Citizen game files, including P4k, DataCore, CryEngine, Wwise, and character formats. This fork builds on that work with a desktop Asset Browser, interactive 3D previews, and tools for preparing 3MF exports. [Original StarBreaker repository](https://github.com/diogotr7/StarBreaker)
 
-Toolkit for reading and extracting Star Citizen game files. Handles the P4k archive, DataCore database, CryEngine assets, Wwise audio, and character files.
+[Download StarBreakerVisual](https://github.com/CyberGumdrop/StarBreakerVisual/releases/latest) · [Contributing guide](CONTRIBUTING.md) · [MIT license](LICENSE)
 
-There is also a legacy C# version on the [`master`](../../tree/master) branch.
+The legacy C# version is available on the upstream project's [`master` branch](https://github.com/diogotr7/StarBreaker/tree/master).
 
 ## Crates
 
@@ -345,7 +345,43 @@ starbreaker wwise extract ship_sounds.bnk -o ./audio --decode
 
 ## App
 
-A Tauri desktop app lives in `app/`. React + TypeScript frontend, Rust backend. Provides a GUI for browsing P4k contents and DataCore records, exporting ships and socpak interiors, building and exporting characters, and playing audio.
+The Tauri desktop app in `app/` uses React and TypeScript on the frontend and Rust on the backend. It also includes the original tools for browsing P4k contents and DataCore records, exporting ships and socpak interiors, building and exporting characters, and playing audio.
+
+- Browse ships, ground vehicles, gear, parts, and world assets in an interactive 3D preview.
+- Switch ship versions, liveries, and supported model states. Adjust preview lighting and change supported loadout mounts.
+- Preview gear on a character and combine pieces in the outfit viewer.
+- Export models as 3MF files, with optional mesh preparation through Blender.
+
+### Install on Windows
+
+Download the `*-setup.exe` from [GitHub Releases](https://github.com/CyberGumdrop/StarBreakerVisual/releases) and run it. Then open **StarBreakerVisual** from the Start menu. The app uses the `Data.p4k` from your local Star Citizen install. Blender is optional and enables print preparation for 3MF exports.
+
+### Build the Windows installer
+
+On Windows with Rust, Node.js and the [Tauri Windows build prerequisites](https://v2.tauri.app/start/prerequisites/), run these commands from the repository root.
+
+```powershell
+npm ci --prefix app
+npm run build-installer --prefix app
+```
+
+The setup file is in `target/release/bundle/nsis/`. The standalone `target/release/starbreaker-visual.exe` can run directly on Windows computers with WebView2. The setup file can install WebView2 when it is missing.
+
+The **Windows App Artifacts** workflow builds both files for testing. These builds use the local configuration without update checks.
+
+### Publish a Windows update
+
+Set up update signing once before the first release. From the repository root, generate a Tauri signing key and keep the private file outside the repository.
+
+```powershell
+npm run tauri --prefix app -- signer generate -w "$env:USERPROFILE/.starbreaker-visual-updater.key"
+```
+
+In the repository's **Settings → Secrets and variables → Actions**, add the contents of the private key file as the `TAURI_SIGNING_PRIVATE_KEY` secret and the contents of its `.pub` file as the `TAURI_UPDATER_PUBLIC_KEY` variable. If the key has a password, add it as the `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secret. Keep a backup of the same key for future releases.
+
+1. Bump `[workspace.package].version` in `Cargo.toml`, refresh `Cargo.lock`, and merge the change.
+2. Create and push a matching tag on the merged commit, for example `v0.3.3`. The **Release** workflow builds the Windows installer and uploads it with the updater manifest and signature to a draft GitHub release.
+3. Publish the draft as the latest release from **Releases** after the workflow succeeds. The release and its assets need to be public so installed apps can check for updates without signing in. On the next launch, an older update-enabled Windows installation offers **Update and restart** or **Later**. Anyone using a build from before the updater was added needs to run the first signed setup executable once.
 
 ## Building
 
@@ -382,7 +418,9 @@ Or set the `SC_DATA_P4K` / `SC_EXE` environment variables directly.
 
 ## Acknowledgements
 
-Projects without which StarBreaker would not have been possible
+The original StarBreaker project and its contributors provide the foundation for StarBreakerVisual. The [MIT license](LICENSE) retains the upstream copyright notice. [Upstream StarBreaker](https://github.com/diogotr7/StarBreaker)
+
+Upstream StarBreaker also credits these projects for work this fork builds on.
 
 - **[unp4k](https://github.com/dolkensp/unp4k)** — P4k file support, DataCore decoding, CryXML
 - **[scdatatools](https://gitlab.com/scmodding/frameworks/scdatatools)** — Socpak decoding and how to assemble the various parts of an entity together

@@ -1,11 +1,15 @@
 // Prevents additional console window on Windows in release.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod asset_preview;
+mod asset_loadout;
 mod audio_commands;
 mod character_commands;
 mod commands;
 mod datacore_commands;
 mod error;
+mod print_mesh;
+mod print_preparation;
 mod socpak_category;
 mod state;
 mod ui_sink;
@@ -15,13 +19,18 @@ use image::GenericImageView;
 use tauri::Manager;
 
 #[cfg(target_os = "linux")]
-const LINUX_DESKTOP_FILE_ID: &str = "app.starbreaker";
+const LINUX_DESKTOP_FILE_ID: &str = "com.cybergumdrop.starbreakervisual";
 #[cfg(target_os = "linux")]
-const LINUX_ICON_NAME: &str = "app.starbreaker";
+const LINUX_ICON_NAME: &str = LINUX_DESKTOP_FILE_ID;
 #[cfg(target_os = "linux")]
-const LINUX_STARTUP_WM_CLASS: &str = "starbreaker-app";
+const LINUX_STARTUP_WM_CLASS: &str = "starbreaker-visual";
 #[cfg(target_os = "linux")]
 const LINUX_ICON_BYTES: &[u8] = include_bytes!("../icons/icon.png");
+
+#[tauri::command]
+fn app_updates_enabled(app: tauri::AppHandle) -> bool {
+    cfg!(target_os = "windows") && app.config().plugins.0.contains_key("updater")
+}
 
 #[cfg(target_os = "linux")]
 fn ensure_linux_desktop_integration() -> std::io::Result<()> {
@@ -62,7 +71,7 @@ fn ensure_linux_desktop_integration() -> std::io::Result<()> {
         concat!(
             "[Desktop Entry]\n",
             "Type=Application\n",
-            "Name=StarBreaker\n",
+            "Name=StarBreakerVisual\n",
             "Exec={}\n",
             "Icon={}\n",
             "StartupWMClass={}\n",
@@ -177,13 +186,14 @@ fn main() {
                 .target(tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir { file_name: None }))
                 .build(),
         )
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(state::AppState::new())
         .setup(|app| {
+            if app_updates_enabled(app.handle().clone()) {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
             #[cfg(target_os = "linux")]
             if let Err(error) = ensure_linux_desktop_integration() {
                 log::warn!(
@@ -214,6 +224,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            app_updates_enabled,
             commands::get_app_version,
             commands::get_system_theme,
             commands::discover_p4k,
@@ -249,6 +260,13 @@ fn main() {
             audio_commands::audio_export_info,
             audio_commands::audio_export_media,
             commands::preview_geometry,
+            asset_preview::preview_asset,
+            asset_preview::export_asset_3mf,
+            asset_preview::print_preparation_available,
+            asset_preview::list_asset_liveries,
+            asset_loadout::list_asset_loadout,
+            asset_preview::list_asset_model_states,
+            asset_preview::preview_outfit,
             commands::preview_xml,
             commands::preview_dds,
             commands::export_dds_png,

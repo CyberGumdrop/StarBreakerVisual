@@ -1,4 +1,4 @@
-import { Archive, Database, Box, Boxes, Shield, Volume2, User, type LucideIcon } from "lucide-react";
+import { Archive, Database, Box, Boxes, Scan, Shield, Volume2, User, type LucideIcon } from "lucide-react";
 import { useAppStore, type AppMode } from "../stores/app-store";
 import { getAppVersion, type AppVersion } from "../lib/commands";
 import { useEffect, useState } from "react";
@@ -18,6 +18,7 @@ function formatBytes(bytes: number): string {
 }
 
 const modes: ModeButton[] = [
+  { id: "assets", label: "Asset Browser", icon: Scan },
   { id: "p4k", label: "P4k Browser", icon: Archive },
   { id: "datacore", label: "DataCore", icon: Database },
   { id: "export", label: "3D Export", icon: Box },
@@ -35,6 +36,7 @@ export function Sidebar() {
   const hasData = useAppStore((s) => s.hasData);
   const p4kSource = useAppStore((s) => s.p4kSource);
   const p4kPath = useAppStore((s) => s.p4kPath);
+  const chooseArchive = useAppStore((s) => s.chooseArchive);
 
   const [version, setVersion] = useState<AppVersion | null>(null);
 
@@ -48,9 +50,11 @@ export function Sidebar() {
     <aside className="w-[180px] flex flex-col bg-bg-alt border-r border-border shrink-0">
       {hasData && (
         <div className="px-3 flex flex-col justify-center border-b border-border" style={{ height: "var(--toolbar-height)" }}>
-          <p className="text-xs font-medium text-text-sub truncate" title={p4kPath ?? undefined}>
+          <button type="button" onClick={chooseArchive} aria-label="Change game archive"
+            className="cursor-pointer truncate text-left text-xs font-medium text-text-sub hover:text-primary"
+            title={p4kPath ?? undefined}>
             {p4kSource === "custom" ? fileName : (p4kSource ?? fileName)}
-          </p>
+          </button>
           <p className="text-[11px] text-text-dim mt-0.5">
             {entryCount.toLocaleString()} files &middot; {formatBytes(totalBytes)}
           </p>
@@ -63,6 +67,7 @@ export function Sidebar() {
             key={m.id}
             onClick={() => setMode(m.id)}
             disabled={!hasData}
+            aria-current={mode === m.id ? "page" : undefined}
             className={`
               flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium
               transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed

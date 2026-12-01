@@ -4,20 +4,21 @@ import starlight from '@astrojs/starlight';
 
 // https://astro.build/config
 export default defineConfig({
-	site: 'https://starbreaker.app',
+	site: 'https://cybergumdrop.github.io',
+	base: '/StarBreakerVisual',
 	integrations: [
 		starlight({
-			title: 'StarBreaker',
+			title: 'StarBreakerVisual',
 			description: 'Star Citizen data extraction and 3D export toolkit',
 			social: [
 				{
 					icon: 'github',
 					label: 'GitHub',
-					href: 'https://github.com/diogotr7/StarBreaker',
+					href: 'https://github.com/CyberGumdrop/StarBreakerVisual',
 				},
 			],
 			editLink: {
-				baseUrl: 'https://github.com/diogotr7/StarBreaker/edit/main/website/',
+				baseUrl: 'https://github.com/CyberGumdrop/StarBreakerVisual/edit/main/website/',
 			},
 			sidebar: [
 				{

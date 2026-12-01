@@ -73,8 +73,14 @@ export function onSystemThemeChanged(
 }
 
 /** Discover all Data.p4k installations across channels. */
-export async function discoverP4k(): Promise<DiscoverResult[]> {
-  return invoke<DiscoverResult[]>("discover_p4k");
+export interface ArchiveLocations {
+  installations: DiscoverResult[];
+  defaultPath: string | null;
+  browsePath: string | null;
+}
+
+export async function discoverP4k(): Promise<ArchiveLocations> {
+  return invoke<ArchiveLocations>("discover_p4k");
 }
 
 export interface P4kInfo {
@@ -113,10 +119,11 @@ export async function listSubdirs(path: string): Promise<string[]> {
 }
 
 /** Open a file picker for Data.p4k. Returns the selected path or null. */
-export async function browseP4k(): Promise<string | null> {
+export async function browseP4k(defaultPath?: string): Promise<string | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");
   const result = await open({
     title: "Select Data.p4k",
+    defaultPath,
     filters: [{ name: "P4K Archive", extensions: ["p4k"] }],
     multiple: false,
     directory: false,
@@ -141,6 +148,9 @@ export interface EntityDto {
   display_name: string | null;
   is_npc_or_internal: boolean;
   armor_type: string | null;
+  attach_type: string | null;
+  source_path: string;
+  vehicle_definition?: string | null;
 }
 
 export interface CategoryDto {
@@ -609,6 +619,73 @@ export async function readP4kFile(path: string): Promise<ArrayBuffer> {
 export async function previewGeometry(path: string): Promise<ArrayBuffer> {
   const bytes = await invoke<number[]>("preview_geometry", { path });
   return new Uint8Array(bytes).buffer;
+}
+
+export type AssetSource = { kind: "entity" | "socpak"; id: string };
+
+export type PreviewWearer = "male" | "female";
+export interface LiveryOption { id: string; name: string; colors: [number, number, number][] }
+export type ModelStateSelection = Record<string, boolean>;
+export interface ModelStateOption {
+  id: string;
+  label: string;
+  activeLabel: string;
+  inactiveLabel: string;
+}
+export interface AssetPreviewOptions {
+  livery?: string;
+  wearer?: PreviewWearer;
+  modelStates?: ModelStateSelection;
+  loadout?: LoadoutOverrides;
+}
+export type LoadoutOverrides = Record<string, string | null>;
+export interface LoadoutItem { id: string; name: string; size: number }
+export interface LoadoutMount { id: string; name: string; stock: LoadoutItem | null; options: LoadoutItem[] }
+export function listAssetLoadout(id: string): Promise<LoadoutMount[]> {
+  return invoke("list_asset_loadout", { id });
+}
+export function listAssetModelStates(id: string): Promise<ModelStateOption[]> {
+  return invoke("list_asset_model_states", { id });
+}
+export interface PrintSummary {
+  dimensionsMm: [number, number, number];
+  triangles: number;
+  needsRepair: boolean;
+  prepared: boolean;
+}
+
+export function listAssetLiveries(id: string): Promise<LiveryOption[]> {
+  return invoke("list_asset_liveries", { id });
+}
+
+export function previewAsset(
+  source: AssetSource,
+  interiors: boolean,
+  preview?: AssetPreviewOptions,
+  quality: "full" | "quick" | "thumbnail" = "full",
+): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("preview_asset", {
+    source, interiors, preview, thumbnail: quality === "thumbnail", quick: quality === "quick",
+  });
+}
+
+export function exportAsset3mf(
+  source: AssetSource,
+  interiors: boolean,
+  preview: AssetPreviewOptions,
+  longestMm: number,
+  outputPath: string,
+  wallThicknessMm?: number,
+): Promise<PrintSummary> {
+  return invoke("export_asset_3mf", { source, interiors, preview, longestMm, outputPath, wallThicknessMm });
+}
+
+export function printPreparationAvailable(): Promise<boolean> {
+  return invoke("print_preparation_available");
+}
+
+export function previewOutfit(wearer: PreviewWearer, items: string[]): Promise<ArrayBuffer> {
+  return invoke("preview_outfit", { wearer, items });
 }
 
 // ── XML preview ──

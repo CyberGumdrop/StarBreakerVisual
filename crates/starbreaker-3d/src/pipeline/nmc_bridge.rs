@@ -17,15 +17,7 @@ pub(crate) fn compute_nmc_world_transforms(nmc: &crate::nmc::NodeMeshCombo) -> V
     let local: Vec<glam::Mat4> = nmc
         .nodes
         .iter()
-        .map(|n| {
-            let m = &n.bone_to_world;
-            glam::Mat4::from_cols_array(&[
-                m[0][0], m[1][0], m[2][0], 0.0,
-                m[0][1], m[1][1], m[2][1], 0.0,
-                m[0][2], m[1][2], m[2][2], 0.0,
-                m[0][3], m[1][3], m[2][3], 1.0,
-            ])
-        })
+        .map(|n| mat4_from_mat3x4(&n.bone_to_world))
         .collect();
 
     let n = nmc.nodes.len();
@@ -61,6 +53,16 @@ pub(crate) fn compute_nmc_world_transforms(nmc: &crate::nmc::NodeMeshCombo) -> V
 /// Convert a column-major 4x4 array into a glam::Mat4.
 pub(crate) fn mat4_from_array(m: &[[f32; 4]; 4]) -> glam::Mat4 {
     glam::Mat4::from_cols_array_2d(m)
+}
+
+/// Convert a row-major affine 3x4 transform to a glam matrix.
+pub(crate) fn mat4_from_mat3x4(m: &[[f32; 4]; 3]) -> glam::Mat4 {
+    glam::Mat4::from_cols_array(&[
+        m[0][0], m[1][0], m[2][0], 0.0,
+        m[0][1], m[1][1], m[2][1], 0.0,
+        m[0][2], m[1][2], m[2][2], 0.0,
+        m[0][3], m[1][3], m[2][3], 1.0,
+    ])
 }
 
 
