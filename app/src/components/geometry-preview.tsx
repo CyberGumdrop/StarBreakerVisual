@@ -1,205 +1,275 @@
 import { useEffect, useRef, useState } from "react";
+import { Focus, LoaderCircle } from "lucide-react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { previewGeometry } from "../lib/commands";
+import { applyPreviewMaterials, disposeModel } from "../lib/preview-materials";
+import { addStudioLights, defaultLighting, lightStudio, type PreviewLighting } from "../lib/preview-lighting";
 
-interface Props {
-  path: string;
+type Props = {
+  studio?: boolean;
+  retainView?: boolean;
+  frontView?: boolean;
+  lighting?: PreviewLighting;
+  loadQuick?: () => Promise<ArrayBuffer>;
+  getCachedModel?: () => ArrayBuffer | undefined;
+  onSettled?: (buffer?: ArrayBuffer) => void;
+} & (
+  | { path: string; loadModel?: never }
+  | { path?: never; loadModel: () => Promise<ArrayBuffer> }
+);
+
+interface Viewport {
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  controls: OrbitControls;
+  grid: THREE.GridHelper;
+  renderer: THREE.WebGLRenderer;
+  lights?: ReturnType<typeof addStudioLights>;
+  model?: THREE.Object3D;
+  framed?: boolean;
 }
 
-export function GeometryPreview({ path }: Props) {
+// A first-look model can run alongside a full build left over from an earlier click.
+// Each queue skips stale requests before starting native work.
+let pendingAssembly = Promise.resolve();
+let pendingQuickAssembly = Promise.resolve();
+
+export function GeometryPreview({ path, loadModel, loadQuick, getCachedModel, onSettled,
+  studio = false, retainView = false, frontView = false, lighting = defaultLighting }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const stateRef = useRef<{
-    renderer: THREE.WebGLRenderer;
-    scene: THREE.Scene;
-    camera: THREE.PerspectiveCamera;
-    controls: OrbitControls;
-    animId: number;
-  } | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const generationRef = useRef(0);
+  const viewportRef = useRef<Viewport | null>(null);
+  const [ready, setReady] = useState(false);
+  const [stage, setStage] = useState<"loading" | "textures" | "complete">("loading");
+  const [failure, setFailure] = useState<string>();
+  const [rendererError, setRendererError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
 
-  // Initialize Three.js scene once on mount
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setClearColor(0x1a1a1a);
-    renderer.setPixelRatio(window.devicePixelRatio);
-    renderer.setSize(container.clientWidth, container.clientHeight);
+    const container = containerRef.current!;
+    setRendererError(undefined);
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+    } catch (error) {
+      setRendererError(String(error));
+      return;
+    }
+    renderer.setClearColor(studio ? 0x151922 : 0x1a1a1a);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.toneMapping = studio ? THREE.NeutralToneMapping : THREE.ACESFilmicToneMapping;
+    renderer.domElement.setAttribute("aria-label", "Interactive 3D model");
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-
-    const camera = new THREE.PerspectiveCamera(
-      50,
-      container.clientWidth / container.clientHeight,
-      0.01,
-      10000,
-    );
-    camera.position.set(0, 2, 5);
-
+    // Metallic glTF materials need an environment to reflect.
+    let environment: THREE.WebGLRenderTarget | undefined;
+    if (studio) {
+      const room = new RoomEnvironment();
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      environment = pmrem.fromScene(room, 0.05);
+      scene.environment = environment.texture;
+      room.dispose();
+      pmrem.dispose();
+    }
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 10000);
+    camera.position.set(3, 2, 5);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.1;
-
-    // Lighting
-    const hemi = new THREE.HemisphereLight(0xb1bfd8, 0x3a3a3a, 1.5);
-    scene.add(hemi);
-    const dir = new THREE.DirectionalLight(0xffffff, 1.0);
-    dir.position.set(5, 10, 7);
-    scene.add(dir);
-
-    // Ground grid
-    const grid = new THREE.GridHelper(50, 50, 0x555555, 0x333333);
+    const lights = studio ? addStudioLights(scene) : undefined;
+    if (!studio) {
+      scene.add(new THREE.HemisphereLight(0xdbe7ff, 0x77717d, 2));
+      const key = new THREE.DirectionalLight(0xffffff, 2);
+      key.position.set(5, 10, 7);
+      scene.add(key);
+    }
+    const grid = new THREE.GridHelper(studio ? 1 : 50, 30, 0x53627a, 0x343c4e);
     scene.add(grid);
+    const axes = studio ? undefined : new THREE.AxesHelper(2);
+    if (axes) scene.add(axes);
+    const viewport = { scene, camera, controls, grid, renderer, lights } satisfies Viewport;
+    viewportRef.current = viewport;
 
-    // Axes helper (R=X, G=Y, B=Z)
-    const axes = new THREE.AxesHelper(2);
-    scene.add(axes);
-
-    // Render loop
-    let animId = 0;
-    const animate = () => {
-      animId = requestAnimationFrame(animate);
-      controls.update();
-      renderer.render(scene, camera);
-    };
-    animate();
-
-    stateRef.current = { renderer, scene, camera, controls, animId };
-
-    // Resize observer
-    const ro = new ResizeObserver(() => {
-      const w = container.clientWidth;
-      const h = container.clientHeight;
-      renderer.setSize(w, h);
-      camera.aspect = w / h;
+    const observer = new ResizeObserver(() => {
+      const { clientWidth: width, clientHeight: height } = container;
+      if (!width || !height) return;
+      renderer.setSize(width, height);
+      camera.aspect = width / height;
       camera.updateProjectionMatrix();
     });
-    ro.observe(container);
+    observer.observe(container);
+    renderer.setAnimationLoop(() => {
+      controls.update();
+      renderer.render(scene, camera);
+    });
 
     return () => {
-      ro.disconnect();
-      cancelAnimationFrame(animId);
+      viewportRef.current = null;
+      observer.disconnect();
+      renderer.setAnimationLoop(null);
       controls.dispose();
+      clearModel(viewport);
+      grid.dispose();
+      axes?.dispose();
+      environment?.dispose();
       renderer.dispose();
-      container.removeChild(renderer.domElement);
-      stateRef.current = null;
+      renderer.forceContextLoss();
+      renderer.domElement.remove();
     };
-  }, []);
+  }, [studio]);
 
-  // Load GLB when path changes
   useEffect(() => {
-    const state = stateRef.current;
-    if (!state) return;
+    const viewport = viewportRef.current;
+    if (!viewport?.lights) return;
+    lightStudio(viewport.renderer, viewport.scene, viewport.lights, lighting);
+    viewport.grid.visible = lighting.grid;
+  }, [lighting, studio]);
 
-    const gen = ++generationRef.current;
-    setLoading(true);
-    setError(null);
-
-    // Clear previous model
-    const model = state.scene.getObjectByName("model");
-    if (model) {
-      state.scene.remove(model);
-      model.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          child.geometry.dispose();
-          if (Array.isArray(child.material)) {
-            child.material.forEach((m) => m.dispose());
-          } else {
-            child.material.dispose();
-          }
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    let active = true;
+    if (!loadQuick) clearModel(viewport);
+    setReady(!!viewport.model);
+    setStage("loading");
+    setFailure(undefined);
+    const show = async (buffer: ArrayBuffer) => {
+      if (!active) return false;
+      const { scene: model } = await new GLTFLoader().parseAsync(buffer, "");
+      if (!active) {
+        disposeModel(model);
+        return false;
+      }
+      if (studio) applyPreviewMaterials(model);
+      const bounds = new THREE.Box3().setFromObject(model);
+      if (bounds.isEmpty() || bounds.min.equals(bounds.max)) {
+        disposeModel(model);
+        throw new Error("This asset contains no previewable geometry.");
+      }
+      clearModel(viewport);
+      viewport.model = model;
+      viewport.scene.add(model);
+      if (!retainView || !viewport.framed) frameModel(viewport, bounds, frontView);
+      viewport.framed = true;
+      if (studio) {
+        const size = bounds.getSize(new THREE.Vector3());
+        const center = bounds.getCenter(new THREE.Vector3());
+        viewport.grid.position.set(center.x, bounds.min.y, center.z);
+        viewport.grid.scale.setScalar(Math.max(size.x, size.z) * 2.5);
+      }
+      setReady(true);
+      return true;
+    };
+    const load = async (cached?: ArrayBuffer) => {
+      if (!active) return;
+      let displayed: ArrayBuffer | undefined;
+      try {
+        const buffer = cached ?? (loadModel ? await loadModel() : await previewGeometry(path!));
+        if (await show(buffer)) {
+          displayed = buffer;
+          setStage("complete");
         }
+      } catch (error) {
+        if (active) setFailure(String(error));
+      } finally {
+        if (active) onSettled?.(displayed);
+      }
+    };
+    const cached = getCachedModel?.();
+    if (cached || !loadModel) void load(cached);
+    else if (loadQuick) {
+      pendingQuickAssembly = pendingQuickAssembly.then(async () => {
+        if (!active) return;
+        try {
+          if (await show(await loadQuick())) setStage("textures");
+        } catch {
+          // The full model is still available if the first preview fails.
+        }
+        if (active) pendingAssembly = pendingAssembly.then(() => load());
       });
-    }
+    } else pendingAssembly = pendingAssembly.then(() => load());
+    return () => { active = false; };
+  }, [path, loadModel, loadQuick, getCachedModel, onSettled, studio, attempt, retainView, frontView]);
 
-    previewGeometry(path)
-      .then((buffer) => {
-        if (gen !== generationRef.current) return; // stale
-
-        const loader = new GLTFLoader();
-        loader.parse(buffer, "", (gltf) => {
-          if (gen !== generationRef.current) return; // stale
-          gltf.scene.name = "model";
-          state.scene.add(gltf.scene);
-          fitCamera(state.camera, state.controls, gltf.scene);
-          setLoading(false);
-        });
-      })
-      .catch((err) => {
-        if (gen !== generationRef.current) return; // stale
-        setError(String(err));
-        setLoading(false);
-      });
-  }, [path]);
-
+  const error = rendererError ?? failure;
   return (
-    <div ref={containerRef} className="relative w-full h-full">
-      {loading && (
-        <div className="absolute inset-0 flex items-center justify-center bg-bg/80 z-10">
-          <div className="flex flex-col items-center gap-2 text-text-dim">
-            <svg
-              className="animate-spin h-6 w-6"
-              viewBox="0 0 24 24"
-              fill="none"
-            >
-              <circle
-                className="opacity-25"
-                cx="12"
-                cy="12"
-                r="10"
-                stroke="currentColor"
-                strokeWidth="4"
-              />
-              <path
-                className="opacity-75"
-                fill="currentColor"
-                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-              />
-            </svg>
-            <span className="text-xs">Loading geometry...</span>
-          </div>
+    <div className="relative h-full w-full overflow-hidden">
+      <div ref={containerRef} className="absolute inset-0" />
+      {!ready && (
+        <div role={error ? "alert" : "status"} className="absolute inset-0 flex items-center justify-center bg-bg/90 p-6">
+          {error ? (
+            <div className="max-w-md text-center">
+              <p className="text-sm font-medium text-danger">Model preview unavailable</p>
+              <p className="mt-2 max-h-32 overflow-auto break-words text-sm text-text-sub">{error}</p>
+              {!rendererError && (
+                <button type="button" className="mt-3 cursor-pointer text-sm text-primary" onClick={() => setAttempt(attempt + 1)}>Retry preview</button>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-sm text-text-sub">
+              <LoaderCircle size={18} className="animate-spin" /> Loading model…
+            </div>
+          )}
         </div>
       )}
-      {error && (
-        <div className="absolute inset-0 flex items-center justify-center bg-bg z-10">
-          <div className="text-center px-8">
-            <p className="text-danger text-sm font-medium">
-              Failed to load geometry
-            </p>
-            <p className="text-text-dim text-xs mt-1 font-mono break-all">
-              {error}
-            </p>
-          </div>
+      {ready && stage !== "complete" && (
+        <div role={error ? "alert" : "status"}
+          className="absolute left-4 top-4 flex items-center gap-2 rounded-md bg-black/70 px-3 py-2 text-xs text-white">
+          {error ? (
+            <>
+              <span title={error}>{stage === "textures" ? "Textures unavailable" : "Model update failed"}</span>
+              <button type="button" className="cursor-pointer underline" onClick={() => setAttempt(attempt + 1)}>Retry</button>
+            </>
+          ) : (
+            <><LoaderCircle size={14} className="animate-spin" /> {stage === "textures" ? "Loading textures…" : "Updating model…"}</>
+          )}
+        </div>
+      )}
+      {studio && ready && (
+        <div className="pointer-events-none absolute inset-x-4 bottom-4 flex items-end justify-between gap-4 text-xs text-white">
+          <span className="rounded-md bg-black/70 px-3 py-2">Drag to orbit · Scroll to zoom · Right drag to pan</span>
+          <button type="button" className="pointer-events-auto flex cursor-pointer items-center gap-2 rounded-md bg-black/70 px-3 py-2 hover:bg-black"
+            onClick={() => {
+              const viewport = viewportRef.current;
+              if (viewport?.model) frameModel(viewport, new THREE.Box3().setFromObject(viewport.model), frontView);
+            }}><Focus size={16} /> Reset view</button>
         </div>
       )}
     </div>
   );
 }
 
-/** Position the camera so the entire model is visible. */
-function fitCamera(
-  camera: THREE.PerspectiveCamera,
-  controls: OrbitControls,
-  object: THREE.Object3D,
-) {
-  const box = new THREE.Box3().setFromObject(object);
-  const center = box.getCenter(new THREE.Vector3());
-  const size = box.getSize(new THREE.Vector3()).length();
+function clearModel(viewport: Viewport) {
+  if (!viewport.model) return;
+  viewport.scene.remove(viewport.model);
+  disposeModel(viewport.model);
+  viewport.model = undefined;
+}
 
+function frameModel({ camera, controls }: Viewport, bounds: THREE.Box3, frontView: boolean) {
+  const center = bounds.getCenter(new THREE.Vector3());
+  const direction = (frontView ? new THREE.Vector3(0.45, 0.3, -1.5) : new THREE.Vector3(1.45, 0.75, 1)).normalize();
+  const right = camera.up.clone().cross(direction).normalize();
+  const up = direction.clone().cross(right);
+  const vertical = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const horizontal = vertical * camera.aspect;
+  const corners = [bounds.min.x, bounds.max.x].flatMap((x) =>
+    [bounds.min.y, bounds.max.y].flatMap((y) =>
+      [bounds.min.z, bounds.max.z].map((z) => new THREE.Vector3(x, y, z).sub(center))));
+  const distance = Math.max(...corners.map((corner) =>
+    corner.dot(direction) + 1.2 * Math.max(Math.abs(corner.dot(right)) / horizontal, Math.abs(corner.dot(up)) / vertical)));
+  const damping = controls.enableDamping;
+  controls.enableDamping = false;
+  controls.update();
+  controls.minDistance = distance / 2000;
+  controls.maxDistance = distance * 20;
   controls.target.copy(center);
-
-  const fov = camera.fov * (Math.PI / 180);
-  const distance = size / (2 * Math.tan(fov / 2)) * 1.2; // 1.2x padding
-
-  const direction = camera.position.clone().sub(center).normalize();
-  camera.position.copy(center.clone().add(direction.multiplyScalar(distance)));
-  camera.near = size / 100;
-  camera.far = size * 100;
+  camera.position.copy(direction.multiplyScalar(distance).add(center));
+  camera.near = distance / 2000;
+  camera.far = distance * 25;
   camera.updateProjectionMatrix();
   controls.update();
+  controls.enableDamping = damping;
 }

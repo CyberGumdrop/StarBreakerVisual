@@ -1441,6 +1441,10 @@ pub(crate) fn tint_palette_hash(palette: Option<&mtl::TintPalette>) -> u64 {
         color[1].to_bits().hash(&mut hasher);
         color[2].to_bits().hash(&mut hasher);
     }
+    palette.decal_texture.hash(&mut hasher);
+    for color in [palette.decal_color_r, palette.decal_color_g, palette.decal_color_b] {
+        color.map(|rgb| rgb.map(f32::to_bits)).hash(&mut hasher);
+    }
     hasher.finish()
 }
 

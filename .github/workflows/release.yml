@@ -14,9 +14,9 @@ jobs:
       matrix:
         include:
           - platform: windows-latest
-            args: ""
+            args: "--bundles nsis --config src-tauri/tauri.release-updater.json"
           - platform: ubuntu-22.04
-            args: ""
+            args: "--bundles appimage"
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -46,6 +46,34 @@ jobs:
         working-directory: app
         run: npm ci
 
+      - name: Configure signed Windows updates
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        env:
+          UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:UPDATER_PUBLIC_KEY) -or
+              [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw 'Set the TAURI_UPDATER_PUBLIC_KEY repository variable and TAURI_SIGNING_PRIVATE_KEY Actions secret before tagging a release.'
+          }
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = ($metadata.packages | Where-Object name -eq 'starbreaker-app').version
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "The stable release tag must match the app version v$version."
+          }
+          @{
+            bundle = @{ createUpdaterArtifacts = $true }
+            plugins = @{
+              updater = @{
+                pubkey = $env:UPDATER_PUBLIC_KEY.Trim()
+                endpoints = @('https://github.com/${{ github.repository }}/releases/latest/download/latest.json')
+                windows = @{ installMode = 'passive' }
+              }
+            }
+          } | ConvertTo-Json -Depth 6 | Set-Content app/src-tauri/tauri.release-updater.json -Encoding utf8
+
       - name: Build CLI
         run: cargo build --release --package starbreaker
 
@@ -66,14 +94,16 @@ jobs:
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ matrix.platform == 'windows-latest' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ matrix.platform == 'windows-latest' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         with:
           projectPath: app
           tagName: ${{ github.ref_name }}
-          releaseName: "StarBreaker ${{ github.ref_name }}"
+          releaseName: "StarBreakerVisual ${{ github.ref_name }}"
           releaseDraft: true
           prerelease: false
+          uploadUpdaterJson: ${{ matrix.platform == 'windows-latest' }}
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
 
   upload-cli:

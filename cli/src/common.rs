@@ -138,6 +138,7 @@ impl From<&ExportOpts> for starbreaker_3d::ExportOptions {
             include_animations: matches!(kind, starbreaker_3d::ExportKind::Decomposed),
             apply_default_animation_pose: !matches!(kind, starbreaker_3d::ExportKind::Decomposed),
             default_animation_tags: vec!["landing_gear_extend".to_string()],
+            model_pose_events: Default::default(),
             decomposed_package_subdir: opts.geometry_tag.as_ref().map(|tag| crate::entity::sanitize_export_name(tag)),
             ui_only_files: opts.ui_only_files,
             socpak_path_filter: None,

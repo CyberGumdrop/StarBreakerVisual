@@ -27,7 +27,7 @@ thread_local! {
 use self::textures::*;
 pub(crate) use self::textures::cached_load;
 pub(crate) use self::textures::{
-    PngCache, RoughnessCache, cached_load_keyed, load_diffuse_texture, load_normal_texture,
+    PngCache, RoughnessCache, cached_load_keyed, load_diffuse_texture, load_material_textures, load_normal_texture,
     load_roughness_texture, load_roughness_texture_result, load_package_texture_dds, png_cache_key,
 };
 mod interiors;
@@ -54,6 +54,8 @@ pub(crate) mod interior_entities;
 pub(crate) use self::interior_animation::*;
 pub(crate) mod engine_glow;
 mod vehicle_xml;
+mod vehicle_mounts;
+pub use vehicle_mounts::{VehicleMount, editable_vehicle_mounts};
 mod vehicle;
 pub use self::vehicle::*;
 mod vehicle_lights;
@@ -65,9 +67,11 @@ pub(crate) use light_catalogue::collect_entity_lights;
 pub(crate) mod animation_sources;
 mod clip_catalogue;
 pub use clip_catalogue::entity_clip_catalogue;
+mod model_states;
+pub use model_states::{ModelState, entity_model_states};
 mod glb_assembly;
 pub(crate) use self::glb_assembly::path_is_shield_related;
-pub use self::glb_assembly::{assemble_glb_with_loadout, assemble_glb_with_loadout_with_progress};
+pub use self::glb_assembly::{assemble_glb_with_livery, assemble_glb_with_loadout, assemble_glb_with_loadout_with_progress};
 mod blend_assembly;
 pub(crate) use blend_assembly::mesh_to_blend;
 pub use self::blend_assembly::write_decomposed_export_blend;
@@ -181,6 +185,9 @@ pub struct ExportOptions {
     /// when `apply_default_animation_pose` is enabled. The first match wins
     /// per skeleton. Default: `landing_gear_extend`.
     pub default_animation_tags: Vec<String>,
+    /// Explicit pose events by rig path, used by the interactive bundled preview.
+    #[serde(skip)]
+    pub model_pose_events: std::sync::Arc<std::collections::BTreeMap<String, Vec<String>>>,
     /// Optional subdirectory under `Packages/` for decomposed outputs.
     /// Example: `ship` writes manifests to `Packages/ship/<package>/...` while
     /// still keeping shared assets under `Data/...`.
@@ -214,6 +221,7 @@ impl Default for ExportOptions {
             include_animations: false,
             apply_default_animation_pose: true,
             default_animation_tags: vec!["landing_gear_extend".to_string()],
+            model_pose_events: Default::default(),
             decomposed_package_subdir: None,
             ui_only_files: false,
             socpak_path_filter: None,

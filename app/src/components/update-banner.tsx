@@ -1,77 +1,66 @@
 import { useEffect, useState } from "react";
-import { check, type Update } from "@tauri-apps/plugin-updater";
+import { invoke } from "@tauri-apps/api/core";
 import { relaunch } from "@tauri-apps/plugin-process";
-
-const canAutoUpdate =
-  navigator.userAgent.includes("Windows") ||
-  !!import.meta.env.APPIMAGE;
+import { check, type Update } from "@tauri-apps/plugin-updater";
 
 export function UpdateBanner() {
-  const [update, setUpdate] = useState<Update | null>(null);
-  const [status, setStatus] = useState<"idle" | "downloading" | "installing">(
-    "idle",
-  );
-  const [dismissed, setDismissed] = useState(false);
+  const [update, setUpdate] = useState<Update>();
+  const [status, setStatus] = useState<"available" | "downloading" | "installing">("available");
+  const [error, setError] = useState(false);
 
   useEffect(() => {
-    check()
-      .then((u) => setUpdate(u))
-      .catch((e) => console.warn("Update check failed:", e));
+    let active = true;
+    let release: Update | null = null;
+    async function checkForUpdate() {
+      if (!await invoke<boolean>("app_updates_enabled") || !active) return;
+      release = await check({ timeout: 10000 });
+      if (!active) {
+        await release?.close();
+      } else if (release) {
+        setUpdate(release);
+      }
+    }
+    void checkForUpdate().catch((reason) => console.warn("Update check failed", reason));
+    return () => {
+      active = false;
+      void release?.close().catch((reason) => console.warn("Could not close update", reason));
+    };
   }, []);
 
-  if (!update || dismissed) return null;
+  if (!update) return null;
 
-  const handleUpdate = async () => {
+  async function install(release: Update) {
+    setError(false);
     setStatus("downloading");
     try {
-      await update.downloadAndInstall((e) => {
-        if (e.event === "Started") setStatus("downloading");
-        if (e.event === "Finished") setStatus("installing");
+      await release.downloadAndInstall((progress) => {
+        if (progress.event === "Finished") setStatus("installing");
       });
       await relaunch();
-    } catch (e) {
-      console.error("Update failed:", e);
-      setStatus("idle");
+    } catch (reason) {
+      console.error("Update installation failed", reason);
+      setStatus("available");
+      setError(true);
     }
-  };
+  }
 
   return (
-    <div className="flex items-center justify-between px-3 py-1.5 text-xs bg-info/10 border-b border-info/20 text-text-sub">
-      <span>
-        v{update.version} available
-        {update.body ? ` — ${update.body.split("\n")[0]}` : ""}
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-info/30 bg-info/10 px-4 py-2 text-sm">
+      <span role="status">
+        {status === "downloading" ? "Downloading update…" : status === "installing" ? "Installing update…"
+          : error ? "The update could not be installed. You can try again."
+          : `StarBreakerVisual v${update.version} is available.`}
       </span>
-      <div className="flex items-center gap-2">
-        {status === "idle" && (
-          <>
-            {canAutoUpdate ? (
-              <button
-                onClick={handleUpdate}
-                className="px-2 py-0.5 rounded bg-info text-white font-medium hover:opacity-90 transition-opacity"
-              >
-                Update
-              </button>
-            ) : (
-              <a
-                href={`https://github.com/diogotr7/StarBreaker/releases/tag/v${update.version}`}
-                target="_blank"
-                rel="noreferrer"
-                className="px-2 py-0.5 rounded bg-info text-white font-medium hover:opacity-90 transition-opacity"
-              >
-                View release
-              </a>
-            )}
-            <button
-              onClick={() => setDismissed(true)}
-              className="text-text-dim hover:text-text transition-colors"
-            >
-              Dismiss
-            </button>
-          </>
-        )}
-        {status === "downloading" && <span>Downloading...</span>}
-        {status === "installing" && <span>Installing...</span>}
-      </div>
+      {status === "available" && (
+        <div className="flex gap-2">
+          <button type="button" onClick={() => setUpdate(undefined)}
+            className="cursor-pointer rounded px-2 py-1 text-text-sub hover:text-text">Later</button>
+          <button type="button" onClick={() => void install(update)}
+            className="cursor-pointer rounded border border-info/50 px-2 py-1 font-medium hover:bg-info/20">
+            {error ? "Retry update" : "Update and restart"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

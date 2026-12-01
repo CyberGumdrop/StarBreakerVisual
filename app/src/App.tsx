@@ -9,12 +9,14 @@ import { ExportView } from "./views/export-view";
 import { SocpakExportView } from "./views/socpak-export-view";
 import { AudioView } from "./views/audio-view";
 import { CharacterBuilder } from "./views/character-builder";
+import { AssetBrowser } from "./views/asset-browser";
 import { getSystemTheme, onSystemThemeChanged } from "./lib/commands";
 import { applySystemTheme } from "./lib/theme";
 
 function App() {
   const mode = useAppStore((s) => s.mode);
   const hasData = useAppStore((s) => s.hasData);
+  const archivePath = useAppStore((s) => s.p4kPath);
 
   // Apply OS system theme on mount and react to changes.
   useEffect(() => {
@@ -23,24 +25,23 @@ function App() {
     return () => { unlisten.then((f) => f()); };
   }, []);
 
-  if (!hasData) {
-    return <StartupScreen />;
-  }
-
   return (
-    <div className="flex flex-col w-full h-full">
+    <div className="flex h-full w-full flex-col overflow-hidden">
       <UpdateBanner />
-      <div className="flex flex-1 overflow-hidden">
-        <Sidebar />
-        <main className="flex-1 flex flex-col overflow-hidden">
-          {mode === "p4k" && <P4kBrowser />}
-          {mode === "datacore" && <DataCoreBrowser />}
-          {(mode === "export" || mode === "armor") && <ExportView armorOnly={mode === "armor"} />}
-          {mode === "socpak-export" && <SocpakExportView />}
-          {mode === "audio" && <AudioView />}
-          {mode === "character" && <CharacterBuilder />}
-        </main>
-      </div>
+      {!hasData ? <StartupScreen /> : (
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <Sidebar />
+          <main className="flex-1 flex flex-col overflow-hidden">
+            {mode === "assets" && <AssetBrowser key={archivePath} />}
+            {mode === "p4k" && <P4kBrowser />}
+            {mode === "datacore" && <DataCoreBrowser />}
+            {(mode === "export" || mode === "armor") && <ExportView armorOnly={mode === "armor"} />}
+            {mode === "socpak-export" && <SocpakExportView />}
+            {mode === "audio" && <AudioView />}
+            {mode === "character" && <CharacterBuilder />}
+          </main>
+        </div>
+      )}
     </div>
   );
 }

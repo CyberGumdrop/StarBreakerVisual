@@ -468,7 +468,16 @@ pub(super) fn build_stencil_fallback_texture(
     png_cache: &mut PngCache,
 ) -> Option<Vec<u8>> {
     let decoded = material.decoded_string_gen_mask();
-    if !decoded.has_stencil_map && !material.has_virtual_input("$TintPaletteDecal") {
+    let opacity = material.public_param_f32(&[
+        "StencilOpacity", "DecalDiffuseOpacity", "DecalAlphaMultiplier", "DecalAlphaMult",
+    ]);
+    if material.is_decal() && material.has_virtual_input("$TintPaletteDecal") {
+        let palette = palette?;
+        let path = palette.decal_texture.as_deref().filter(|path| !path.is_empty())?;
+        let atlas = decode_png(&load_texture_png(p4k, path, mip, png_cache)?)?;
+        return encode_png(&bake_palette_decal(atlas, palette, opacity.unwrap_or(1.0)));
+    }
+    if !decoded.has_stencil_map {
         return None;
     }
 
@@ -483,7 +492,7 @@ pub(super) fn build_stencil_fallback_texture(
         mip,
         png_cache,
     )
-    .and_then(|png| decode_png(&png));
+    .and_then(|png| decode_png(&png))?;
     let breakup_image = load_semantic_texture_png(
         p4k,
         material,
@@ -498,18 +507,8 @@ pub(super) fn build_stencil_fallback_texture(
 
     let (width, height) = base_image
         .as_ref()
-        .map(|image| (image.width(), image.height()))
-        .or_else(|| {
-            stencil_image
-                .as_ref()
-                .map(|image| (image.width(), image.height()))
-        })
-        .or_else(|| {
-            breakup_image
-                .as_ref()
-                .map(|image| (image.width(), image.height()))
-        })
-        .unwrap_or((64, 64));
+        .unwrap_or(&stencil_image)
+        .dimensions();
 
     let mut output =
         base_image.unwrap_or_else(|| make_solid_image(width, height, [0.0, 0.0, 0.0], 0));
@@ -522,8 +521,7 @@ pub(super) fn build_stencil_fallback_texture(
         ])
         .or_else(|| material.resolved_palette_color(palette))
         .unwrap_or(material.diffuse);
-    let opacity = material
-        .public_param_f32(&["StencilOpacity", "DecalDiffuseOpacity", "DecalAlphaMult"])
+    let opacity = opacity
         .unwrap_or(if material.is_decal() { 0.85 } else { 0.5 })
         .clamp(0.0, 1.0);
     let color = [
@@ -534,11 +532,7 @@ pub(super) fn build_stencil_fallback_texture(
 
     for y in 0..height {
         for x in 0..width {
-            let mask = stencil_image
-                .as_ref()
-                .map(|image| sample_luma(image, x, y, width, height))
-                .unwrap_or(1.0)
-                .clamp(0.0, 1.0);
+            let mask = sample_luma(&stencil_image, x, y, width, height).clamp(0.0, 1.0);
             let breakup = breakup_image
                 .as_ref()
                 .map(|image| sample_luma(image, x, y, width, height))
@@ -569,6 +563,40 @@ pub(super) fn build_stencil_fallback_texture(
     }
 
     encode_png(&output)
+}
+
+fn bake_palette_decal(
+    mut atlas: image::RgbaImage,
+    palette: &mtl::TintPalette,
+    opacity: f32,
+) -> image::RgbaImage {
+    let tints = [palette.decal_color_r, palette.decal_color_g, palette.decal_color_b];
+    let opacity = opacity.clamp(0.0, 1.0);
+    for pixel in atlas.pixels_mut() {
+        // The palette atlas uses RGB as three tint masks. The largest channel
+        // supplies coverage, including for atlases without stored alpha.
+        let weights = [pixel[0], pixel[1], pixel[2]];
+        let coverage = weights.into_iter().max().unwrap();
+        if coverage == 0 {
+            *pixel = image::Rgba([0, 0, 0, 0]);
+            continue;
+        }
+        for channel in 0..3 {
+            // glTF base colour textures hold sRGB, while palette tints are linear.
+            // Divide out the mask so this stays straight alpha at the edges.
+            let linear = weights.iter().zip(tints).map(|(&weight, tint)| {
+                f32::from(weight) / f32::from(coverage) * tint.map_or(1.0, |rgb| rgb[channel])
+            }).sum::<f32>().clamp(0.0, 1.0);
+            let srgb = if linear <= 0.003_130_8 {
+                12.92 * linear
+            } else {
+                1.055 * linear.powf(1.0 / 2.4) - 0.055
+            };
+            pixel[channel] = (srgb * 255.0).round() as u8;
+        }
+        pixel[3] = (f32::from(coverage) * opacity).round() as u8;
+    }
+    atlas
 }
 
 pub(super) fn build_screen_placeholder_textures(
@@ -775,10 +803,24 @@ pub(super) fn build_occlusion_texture(
     convert_png_to_occlusion(&png, false).map(|bytes| (bytes, "mask"))
 }
 
-pub(super) fn load_material_textures(
+pub(crate) fn load_material_textures(
     p4k: &MappedP4k,
     mtl: &mtl::MtlFile,
     palette: Option<&mtl::TintPalette>,
+    mip: u32,
+    png_cache: &mut PngCache,
+    include_normals: bool,
+    experimental_textures: bool,
+) -> MaterialTextures {
+    load_material_textures_with_palettes(
+        p4k, mtl, (palette, palette), mip, png_cache, include_normals, experimental_textures,
+    )
+}
+
+pub(super) fn load_material_textures_with_palettes(
+    p4k: &MappedP4k,
+    mtl: &mtl::MtlFile,
+    (layer_palette, stencil_palette): (Option<&mtl::TintPalette>, Option<&mtl::TintPalette>),
     mip: u32,
     png_cache: &mut PngCache,
     include_normals: bool,
@@ -824,7 +866,7 @@ pub(super) fn load_material_textures(
                     | mtl::ShaderFamily::Illum
             );
         let layered_base = if prefer_layered_base {
-            build_layered_base_color_texture(p4k, material, palette, mip, png_cache)
+            build_layered_base_color_texture(p4k, material, layer_palette, mip, png_cache)
         } else {
             None
         };
@@ -848,7 +890,7 @@ pub(super) fn load_material_textures(
         }
 
         if let Some(stencil) =
-            build_stencil_fallback_texture(p4k, material, palette, diffuse.as_ref(), mip, png_cache)
+            build_stencil_fallback_texture(p4k, material, stencil_palette, diffuse.as_ref(), mip, png_cache)
         {
             diffuse = Some(stencil);
             push_fallback_tag(&mut fallback_tags, "stencil_fallback");
@@ -1463,6 +1505,10 @@ fn texture_path_looks_normal_gloss(path: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../decomposed_texture_fixture.rs"]
+mod texture_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1528,6 +1574,54 @@ mod tests {
             authored_textures: Vec::new(),
             authored_child_blocks: Vec::new(),
         }
+    }
+
+    #[test]
+    fn stencil_overlay_requires_authored_coverage() {
+        let fixture = texture_fixture::archive();
+        let mut material = test_material();
+        material.shader = "MeshDecal".into();
+        material.string_gen_mask = "%STENCIL_MAP".into();
+        material.texture_slots.push(mtl::TextureSlotBinding {
+            slot: "TexSlot7".into(),
+            path: "$TintPaletteDecal".into(),
+            is_virtual: true,
+        });
+        let palette = mtl::TintPalette { decal_texture: Some(String::new()), ..Default::default() };
+
+        assert!(build_stencil_fallback_texture(
+            &fixture.p4k, &material, Some(&palette), None, 0, &mut PngCache::new()
+        ).is_none());
+    }
+
+    #[test]
+    fn palette_stencil_uses_atlas_coverage() {
+        let fixture = texture_fixture::archive();
+        let mut material = test_material();
+        material.shader = "MeshDecal".into();
+        material.string_gen_mask = "%STENCIL_MAP".into();
+        material.texture_slots.push(mtl::TextureSlotBinding {
+            slot: "TexSlot7".into(),
+            path: "$TintPaletteDecal".into(),
+            is_virtual: true,
+        });
+        material.public_params.push(mtl::PublicParam {
+            name: "StencilOpacity".into(),
+            value: "1".into(),
+        });
+        let path = "test/atlas.tif";
+        let palette = mtl::TintPalette {
+            decal_texture: Some(path.into()),
+            decal_color_r: Some([0.0, 1.0, 0.0]),
+            ..Default::default()
+        };
+        let mut cache = PngCache::new();
+        cache.insert(png_cache_key(path, 0, ""), encode_png_rgba(2, 1, vec![0, 0, 0, 255, 255, 0, 0, 255]));
+
+        let pixels = build_stencil_fallback_texture(
+            &fixture.p4k, &material, Some(&palette), None, 0, &mut cache
+        ).and_then(|png| decode_png(&png)).unwrap();
+        assert_eq!(pixels.into_raw(), [0, 0, 0, 0, 0, 255, 0, 255]);
     }
 
     #[test]

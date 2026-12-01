@@ -37,11 +37,14 @@ pub use pipeline::{
     DecomposedExport, ExportFormat, ExportKind, ExportOptions, TextureContainer, ExportResult, ExportedFile,
     ExportedFileKind, MaterialMode,
     assemble_glb_with_loadout, assemble_glb_with_loadout_with_progress,
+    assemble_glb_with_livery, build_paint_display_name_map, enumerate_paint_variants_for_entity,
     dump_hierarchy, inspect_socpak_hierarchy, load_invisible_ports, query_animation_controller_source,
     resolve_loadout_meshes, socpaks_to_decomposed_blend,
     socpaks_to_decomposed_blend_with_progress, socpaks_to_glb, SocpakExportProgress,
     SocpakHierarchyNode,
     EntityLight, LightCatalogue, VehicleLightPort, entity_light_catalogue,
+    ModelState, entity_model_states,
+    VehicleMount, editable_vehicle_mounts,
 };
 pub use types::Mesh;
 pub use validation::{ValidationReport, validate_decomposed_export};

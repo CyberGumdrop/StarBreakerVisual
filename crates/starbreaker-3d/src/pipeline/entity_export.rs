@@ -19,7 +19,7 @@ use crate::mtl;
 use crate::nmc;
 use crate::types::MaterialTextures;
 
-use super::default_pose::apply_default_animation_pose_for_skel;
+use super::default_pose::{apply_default_animation_pose_for_skel, apply_pose_to_nmc, load_event_pose, read_chrparams};
 use super::{
     ExportFormat, ExportKind, ExportOptions, MaterialMode, PngCache, bone_world_transform,
     datacore_path_to_p4k, load_material_textures, query_tint_palette, resolve_material,
@@ -262,7 +262,6 @@ fn load_geometry_parts(
             }
         }
     }
-
     let effective_material = resolved.parts[0]
         .material_override
         .as_deref()
@@ -275,6 +274,21 @@ fn load_geometry_parts(
         png_cache,
         use_model_bbox,
     )?;
+
+    if !opts.model_pose_events.is_empty() {
+        for path in skeleton_source_paths(resolved.skeleton_path.as_deref(), &primary_path) {
+            let key = datacore_path_to_p4k(path).to_ascii_lowercase();
+            let Some(events) = opts.model_pose_events.get(&key) else { continue };
+            let Some(chrparams) = read_chrparams(p4k, path) else { continue };
+            let pose = load_event_pose(p4k, &chrparams, events);
+            crate::animation::apply_pose_to_skeleton(&mut skeleton_bones, &pose);
+            if path.eq_ignore_ascii_case(&primary_path) {
+                if let Some(nmc) = &mut nmc {
+                    apply_pose_to_nmc(nmc, &pose);
+                }
+            }
+        }
+    }
 
     if nmc.is_none() {
         nmc = synthesize_nmc_from_bones(&mesh, &skeleton_bones);
