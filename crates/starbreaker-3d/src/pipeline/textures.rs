@@ -334,6 +334,13 @@ pub(super) fn build_layered_base_color_texture(
     mip: u32,
     png_cache: &mut PngCache,
 ) -> Option<Vec<u8>> {
+    // LayerBlend_V2 wear is runtime data, with a model-space mask and
+    // layer-space detail textures. Baking the mask into the tiled detail
+    // repeats it all over the model. Export the intact coat for single-base
+    // materials and preserve the full authored layers in material metadata.
+    if let Some((base, _)) = material.single_layer_blend_base() {
+        return load_layer_diffuse_png(p4k, base, mip, png_cache);
+    }
     let base_layer = material.layers.first()?;
     let base_image =
         build_layer_source_image(p4k, material, base_layer, palette, mip, png_cache, None)?;
@@ -786,6 +793,11 @@ pub(super) fn build_occlusion_texture(
         return convert_png_to_occlusion(&png, true).map(|bytes| (bytes, "height"));
     }
 
+    // These layer-control maps describe material coverage, not ambient
+    // occlusion. Using them as AO adds false shadows to intact surfaces.
+    if material.shader_family() == mtl::ShaderFamily::LayerBlendV2 {
+        return None;
+    }
     let mask_path = first_role_path(
         material,
         &[
@@ -996,7 +1008,12 @@ pub(super) fn load_material_textures_with_palettes(
         textures
             .diffuse_transform
             .push(diffuse.as_ref().and_then(|_| {
-                simple_texture_transform(material, Some(mtl::TextureSemanticRole::BaseColor))
+                if let Some((base, _)) = material.single_layer_blend_base().filter(|_| used_layered_base) {
+                    let tex_coord = u32::from(material_uses_secondary_uv(material));
+                    make_texture_transform([base.uv_tiling; 2], tex_coord)
+                } else {
+                    simple_texture_transform(material, Some(mtl::TextureSemanticRole::BaseColor))
+                }
             }));
         textures
             .normal_transform
@@ -1548,6 +1565,26 @@ mod tests {
             let decoded = decode_png(&tagged).expect("tagged PNG decodes");
             assert_eq!(decoded.into_raw(), pixels);
         }
+    }
+
+    #[test]
+    fn layer_blend_wear_mask_is_not_ambient_occlusion() {
+        let fixture = texture_fixture::archive();
+        let mut material = test_material();
+        material.shader = "LayerBlend_V2".into();
+        let path = "test/wear.tif";
+        material.texture_slots.push(mtl::TextureSlotBinding {
+            slot: "TexSlot11".into(),
+            path: path.into(),
+            is_virtual: false,
+        });
+        let mut cache = PngCache::new();
+        cache.insert(
+            png_cache_key(path, 0, ""),
+            encode_png_rgba(2, 1, vec![255, 255, 255, 255, 0, 0, 0, 255]),
+        );
+
+        assert!(build_occlusion_texture(&fixture.p4k, &material, 0, &mut cache).is_none());
     }
 
     fn test_material() -> mtl::SubMaterial {

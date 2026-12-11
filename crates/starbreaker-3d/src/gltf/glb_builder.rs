@@ -2688,6 +2688,9 @@ fn build_materials(
 }
 
 fn material_metallic_factor(material: &crate::mtl::SubMaterial) -> f32 {
+    if let Some((_, snapshot)) = material.single_layer_blend_base() {
+        return snapshot.metallic;
+    }
     material
         .layers
         .iter()
@@ -2769,7 +2772,30 @@ fn build_material(
                 .first()
                 .map(|l| l.tint_color)
                 .filter(|t| *t != [1.0, 1.0, 1.0]);
-            let color = palette_color
+            let single_base_color = m.single_layer_blend_base().map(|(base, snapshot)| {
+                if snapshot.metallic > 0.5 {
+                    snapshot.specular
+                } else {
+                    let tint = if base.palette_tint > 0 {
+                        m.resolved_layer_color(base, palette)
+                    } else {
+                        palette_color.unwrap_or(base.tint_color)
+                    };
+                    std::array::from_fn(|i| snapshot.diffuse[i] * tint[i])
+                }
+            });
+            let hard_surface_metal = || {
+                if m.shader_family() != crate::mtl::ShaderFamily::HardSurface {
+                    return None;
+                }
+                // The layer's specular reflectance is the conductor color.
+                let base = m.layers.first()?;
+                let snapshot = base.snapshot.as_ref().filter(|layer| layer.metallic > 0.5)?;
+                Some(std::array::from_fn(|i| snapshot.specular[i] * base.tint_color[i]))
+            };
+            let color = single_base_color
+                .or(palette_color)
+                .or_else(hard_surface_metal)
                 .or(m.metal_base_color())
                 .or(layer_color)
                 .unwrap_or(m.diffuse);

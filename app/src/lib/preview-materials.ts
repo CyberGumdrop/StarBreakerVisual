@@ -2,20 +2,25 @@ import { Color, Mesh, MeshStandardMaterial, SkinnedMesh, Texture, type BufferGeo
 
 function applyPaintFinish(material: MeshStandardMaterial) {
   if (material.userData.previewPaintFinish) return;
-  const palette = material.userData.semantic?.palette;
+  const semantic = material.userData.semantic;
+  const layer = semantic?.layer_manifest?.[0];
+  const substrate = layer?.layer_snapshot;
+  const palette = semantic?.palette;
   const specular = palette?.resolved_finish?.specular;
   const diffuse = palette?.resolved_color;
-  if (!specular || !diffuse) return;
-
-  const maxSpecular = Math.max(...specular);
-  // The effective paint finish can cover a metallic layer. Use the same
-  // reflectance cutoff that the exporter uses to identify conductors.
-  if (maxSpecular <= 0.25) material.metalness = 0;
-  const gloss = palette.resolved_finish.glossiness;
-  // Match the perceptual roughness conversion used for authored smoothness.
-  if (typeof gloss === "number" && gloss >= 0 && gloss <= 1) {
-    material.roughness = Math.sqrt(1 - gloss);
+  // The glTF exporter takes the maximum metalness across every layer.
+  // Without the Star Engine wear mask, shade the visible base coat.
+  if (typeof substrate?.metallic === "number") material.metalness = substrate.metallic;
+  const gloss = palette?.resolved_finish?.glossiness;
+  const baseShininess = substrate?.shininess;
+  if (!material.roughnessMap && (typeof gloss === "number" || typeof baseShininess === "number")) {
+    // GlossMult scales the coating's smoothness before conversion to glTF roughness.
+    const smoothness = (gloss ?? 1) * (layer?.gloss_mult ?? 1) * ((baseShininess ?? 255) / 255);
+    material.roughness = Math.sqrt(1 - Math.min(1, Math.max(0, smoothness)));
   }
+  if (!specular || !diffuse) return;
+  const maxSpecular = Math.max(...specular);
+  if (maxSpecular <= 0.25) material.metalness = 0;
 
   // The exporter preserves the original linear endpoints. This is the same
   // chromatic separation test used by the Blender HardSurface preview.
@@ -51,14 +56,21 @@ export function applyPreviewMaterials(model: Object3D) {
     const materials = Array.isArray(object.material) ? object.material : [object.material];
     for (const material of materials) {
       const semantic = material.userData.semantic;
-      // glTF multiplies base color by COLOR_0. HardSurface reads that stream
-      // as packed shader inputs for effects such as wear and damage.
-      if (semantic?.shader_family === "HardSurface"
-        || semantic?.decoded_string_gen_mask?.has_vertex_colors === false) {
+      const flags = semantic?.decoded_string_gen_mask;
+      // glTF multiplies base color by COLOR_0. HardSurface and legacy Illum
+      // damage surfaces use the stream for shader controls such as wear.
+      // Keep authored vertex tint on decals and ordinary Illum materials.
+      const usesDamageControls = semantic?.shader_family === "Illum" && !semantic.is_decal
+        && flags?.tokens?.some((token: string) => token.toUpperCase() === "USE_DAMAGE_MAP");
+      if (semantic?.shader_family === "HardSurface" || usesDamageControls || flags?.has_vertex_colors === false) {
         material.vertexColors = false;
       }
       if (semantic?.shader_family === "HardSurface" && material instanceof MeshStandardMaterial) {
         applyPaintFinish(material);
+      } else if (semantic?.shader_family === "Illum" && material instanceof MeshStandardMaterial
+        && !material.roughnessMap && typeof material.userData.shininess === "number") {
+        // Legacy Shininess stores smoothness in byte units.
+        material.roughness = Math.sqrt(1 - Math.min(1, Math.max(0, material.userData.shininess / 255)));
       }
     }
   });
