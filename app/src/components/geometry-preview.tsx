@@ -3,16 +3,18 @@ import { Focus, LoaderCircle } from "lucide-react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { previewGeometry } from "../lib/commands";
+import { previewAsset, previewGeometry } from "../lib/commands";
+import { arrangeDaymar, createDaymarTerrain, createPreviewLocation, enableVehicleShadows, type PreviewLocation, type VehicleScene } from "../lib/preview-environments";
 import { applyPreviewMaterials, disposeModel } from "../lib/preview-materials";
-import { addStudioLights, defaultLighting, lightStudio, type PreviewLighting } from "../lib/preview-lighting";
+import { addStudioLights, createPreviewEnvironment, defaultLighting, lightStudio, type PreviewLighting } from "../lib/preview-lighting";
 
 type Props = {
   studio?: boolean;
   retainView?: boolean;
   frontView?: boolean;
   lighting?: PreviewLighting;
+  vehicleScene?: VehicleScene;
+  locationPath?: string;
   loadQuick?: () => Promise<ArrayBuffer>;
   getCachedModel?: () => ArrayBuffer | undefined;
   onSettled?: (buffer?: ArrayBuffer) => void;
@@ -30,6 +32,10 @@ interface Viewport {
   lights?: ReturnType<typeof addStudioLights>;
   model?: THREE.Object3D;
   framed?: boolean;
+  bounds?: THREE.Box3;
+  lighting: PreviewLighting;
+  terrain?: ReturnType<typeof createDaymarTerrain>;
+  location?: PreviewLocation;
 }
 
 // A first-look model can run alongside a full build left over from an earlier click.
@@ -38,7 +44,8 @@ let pendingAssembly = Promise.resolve();
 let pendingQuickAssembly = Promise.resolve();
 
 export function GeometryPreview({ path, loadModel, loadQuick, getCachedModel, onSettled,
-  studio = false, retainView = false, frontView = false, lighting = defaultLighting }: Props) {
+  studio = false, retainView = false, frontView = false, lighting = defaultLighting,
+  vehicleScene = "studio", locationPath }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<Viewport | null>(null);
   const [ready, setReady] = useState(false);
@@ -46,6 +53,8 @@ export function GeometryPreview({ path, loadModel, loadQuick, getCachedModel, on
   const [failure, setFailure] = useState<string>();
   const [rendererError, setRendererError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
+  const [locationStatus, setLocationStatus] = useState<{ path: string; error?: string }>();
+  const daymar = studio && vehicleScene === "daymar";
 
   useEffect(() => {
     const container = containerRef.current!;
@@ -58,22 +67,15 @@ export function GeometryPreview({ path, loadModel, loadQuick, getCachedModel, on
       return;
     }
     renderer.setClearColor(studio ? 0x151922 : 0x1a1a1a);
+    renderer.localClippingEnabled = studio;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.toneMapping = studio ? THREE.NeutralToneMapping : THREE.ACESFilmicToneMapping;
+    renderer.toneMapping = studio ? THREE.CustomToneMapping : THREE.ACESFilmicToneMapping;
     renderer.domElement.setAttribute("aria-label", "Interactive 3D model");
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    // Metallic glTF materials need an environment to reflect.
-    let environment: THREE.WebGLRenderTarget | undefined;
-    if (studio) {
-      const room = new RoomEnvironment();
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      environment = pmrem.fromScene(room, 0.05);
-      scene.environment = environment.texture;
-      room.dispose();
-      pmrem.dispose();
-    }
+    const environment = studio ? createPreviewEnvironment(renderer) : undefined;
+    if (environment) scene.environment = environment.texture;
     const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 10000);
     camera.position.set(3, 2, 5);
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -89,7 +91,7 @@ export function GeometryPreview({ path, loadModel, loadQuick, getCachedModel, on
     scene.add(grid);
     const axes = studio ? undefined : new THREE.AxesHelper(2);
     if (axes) scene.add(axes);
-    const viewport = { scene, camera, controls, grid, renderer, lights } satisfies Viewport;
+    const viewport: Viewport = { scene, camera, controls, grid, renderer, lights, lighting: defaultLighting };
     viewportRef.current = viewport;
 
     const observer = new ResizeObserver(() => {
@@ -113,6 +115,8 @@ export function GeometryPreview({ path, loadModel, loadQuick, getCachedModel, on
       clearModel(viewport);
       grid.dispose();
       axes?.dispose();
+      viewport.terrain?.dispose();
+      lights?.key.shadow.dispose();
       environment?.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
@@ -123,9 +127,61 @@ export function GeometryPreview({ path, loadModel, loadQuick, getCachedModel, on
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport?.lights) return;
-    lightStudio(viewport.renderer, viewport.scene, viewport.lights, lighting);
-    viewport.grid.visible = lighting.grid;
-  }, [lighting, studio]);
+    viewport.lighting = lighting;
+    if (daymar && !viewport.terrain) {
+      viewport.terrain = createDaymarTerrain();
+      viewport.scene.add(viewport.terrain.mesh);
+    } else if (!daymar && viewport.terrain) {
+      viewport.scene.remove(viewport.terrain.mesh);
+      viewport.terrain.dispose();
+      viewport.terrain = undefined;
+      viewport.scene.background = null;
+      viewport.scene.fog = null;
+      viewport.lights.key.target.position.set(0, 0, 0);
+    }
+    viewport.controls.maxPolarAngle = daymar ? Math.PI / 2 : Math.PI;
+    viewport.renderer.shadowMap.enabled = daymar;
+    viewport.renderer.shadowMap.autoUpdate = false;
+    viewport.lights.key.castShadow = daymar;
+    viewport.grid.visible = lighting.grid && !daymar;
+    updateScene(viewport);
+  }, [lighting, studio, daymar]);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || !daymar || !locationPath) return;
+    let active = true;
+    setLocationStatus({ path: locationPath });
+    void (async () => {
+      try {
+        const buffer = await previewAsset({ kind: "socpak", id: locationPath }, false);
+        if (!active) return;
+        const { scene: location } = await new GLTFLoader().parseAsync(buffer, "");
+        const bounds = new THREE.Box3().setFromObject(location);
+        if (!active || bounds.isEmpty()) {
+          disposeModel(location);
+          if (active) throw new Error("This location package has no previewable objects.");
+          return;
+        }
+        applyPreviewMaterials(location);
+        viewport.location = createPreviewLocation(location, bounds);
+        viewport.scene.add(location);
+        updateScene(viewport);
+        setLocationStatus(undefined);
+      } catch (error) {
+        if (active) setLocationStatus({ path: locationPath, error: String(error) });
+      }
+    })();
+    return () => {
+      active = false;
+      if (viewport.location) {
+        viewport.scene.remove(viewport.location.model);
+        disposeModel(viewport.location.model);
+        viewport.location = undefined;
+        if (viewportRef.current === viewport) updateScene(viewport);
+      }
+    };
+  }, [daymar, locationPath]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -142,7 +198,10 @@ export function GeometryPreview({ path, loadModel, loadQuick, getCachedModel, on
         disposeModel(model);
         return false;
       }
-      if (studio) applyPreviewMaterials(model);
+      if (studio) {
+        applyPreviewMaterials(model);
+        enableVehicleShadows(model);
+      }
       const bounds = new THREE.Box3().setFromObject(model);
       if (bounds.isEmpty() || bounds.min.equals(bounds.max)) {
         disposeModel(model);
@@ -150,6 +209,7 @@ export function GeometryPreview({ path, loadModel, loadQuick, getCachedModel, on
       }
       clearModel(viewport);
       viewport.model = model;
+      viewport.bounds = bounds;
       viewport.scene.add(model);
       if (!retainView || !viewport.framed) frameModel(viewport, bounds, frontView);
       viewport.framed = true;
@@ -159,6 +219,7 @@ export function GeometryPreview({ path, loadModel, loadQuick, getCachedModel, on
         viewport.grid.position.set(center.x, bounds.min.y, center.z);
         viewport.grid.scale.setScalar(Math.max(size.x, size.z) * 2.5);
       }
+      updateScene(viewport);
       setReady(true);
       return true;
     };
@@ -227,6 +288,12 @@ export function GeometryPreview({ path, loadModel, loadQuick, getCachedModel, on
           )}
         </div>
       )}
+      {daymar && ready && locationStatus && locationStatus.path === locationPath && (
+        <div role={locationStatus.error ? "alert" : "status"} title={locationStatus.error}
+          className="absolute right-4 top-4 rounded-md bg-black/70 px-3 py-2 text-xs text-white">
+          {locationStatus.error ? "Location objects unavailable · Showing terrain" : "Loading location objects…"}
+        </div>
+      )}
       {studio && ready && (
         <div className="pointer-events-none absolute inset-x-4 bottom-4 flex items-end justify-between gap-4 text-xs text-white">
           <span className="rounded-md bg-black/70 px-3 py-2">Drag to orbit · Scroll to zoom · Right drag to pan</span>
@@ -239,6 +306,13 @@ export function GeometryPreview({ path, loadModel, loadQuick, getCachedModel, on
       )}
     </div>
   );
+}
+
+function updateScene({ scene, renderer, lights, terrain, bounds, lighting, location }: Viewport) {
+  if (!lights) return;
+  if (terrain && bounds) arrangeDaymar(scene, terrain.mesh, lights.key, bounds, location);
+  lightStudio(renderer, scene, lights, lighting, !!terrain);
+  renderer.shadowMap.needsUpdate = !!terrain;
 }
 
 function clearModel(viewport: Viewport) {

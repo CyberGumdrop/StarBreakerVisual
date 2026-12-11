@@ -3,7 +3,7 @@ import { Box, Download, Globe2, Rocket, Search, Shield, Sun, Wrench } from "luci
 import { GeometryPreview } from "../components/geometry-preview";
 import { ModelStatePicker, OutfitPieces, WearerPicker } from "../components/asset-preview-options";
 import { LiveryGallery } from "../components/livery-gallery";
-import { LightingControls, LoadoutControls } from "../components/vehicle-preview-controls";
+import { LightingControls, LoadoutControls, VehicleSceneControls } from "../components/vehicle-preview-controls";
 import { PrintExportDialog } from "../components/print-export-dialog";
 import { VirtualizedSearchList } from "../components/virtualized-search-list";
 import {
@@ -12,6 +12,7 @@ import {
   type AssetSection, type CatalogAsset,
 } from "../lib/asset-catalog";
 import { previewAsset, previewOutfit, scanCategories, scanSocpaks, type LoadoutOverrides, type ModelStateSelection, type PreviewWearer } from "../lib/commands";
+import type { VehicleScene } from "../lib/preview-environments";
 import { defaultLighting } from "../lib/preview-lighting";
 import { PreviewCache } from "../lib/preview-cache";
 
@@ -32,6 +33,8 @@ export function AssetBrowser() {
   const [modelStates, setModelStates] = useState<ModelStateSelection>({});
   const [loadout, setLoadout] = useState<LoadoutOverrides>({});
   const [lighting, setLighting] = useState(defaultLighting);
+  const [vehicleScene, setVehicleScene] = useState<VehicleScene>("studio");
+  const [locationPath, setLocationPath] = useState("");
   const [panel, setPanel] = useState<"lighting" | "loadout">();
   const [outfitMode, setOutfitMode] = useState(false);
   const [pieces, setPieces] = useState<CatalogAsset[]>([]);
@@ -243,8 +246,8 @@ export function AssetBrowser() {
                   </p>
                 )}
               </div>
-              {section === "Vehicles" && selected && (
-                <div className="flex flex-wrap items-center gap-3">
+              {isVehicles && selected && (
+                <div className="flex min-w-0 flex-wrap items-center gap-3">
                   {availableVersions.length > 1 && (
                     <label className="flex min-w-0 items-center gap-2 text-sm text-text-sub">
                       Version
@@ -260,6 +263,14 @@ export function AssetBrowser() {
                       </select>
                     </label>
                   )}
+                  <label className="flex items-center gap-2 text-sm text-text-sub">
+                    Scene
+                    <select value={vehicleScene} onChange={(event) => setVehicleScene(event.target.value as VehicleScene)}
+                      className="rounded-md border border-border bg-bg px-2 py-1.5 text-text">
+                      <option value="studio">Studio</option>
+                      <option value="daymar">Daymar</option>
+                    </select>
+                  </label>
                   <button type="button" aria-expanded={panel === "lighting"} onClick={() => setPanel(panel === "lighting" ? undefined : "lighting")}
                     className="flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-sm hover:bg-surface aria-expanded:border-primary">
                     <Sun size={15} /> Lighting
@@ -272,6 +283,10 @@ export function AssetBrowser() {
                     <input type="checkbox" checked={interiors} onChange={(event) => setInteriors(event.target.checked)} />
                     Include interiors
                   </label>
+                  <button type="button" onClick={() => setPrintDialog(true)}
+                    className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-surface">
+                    <Download size={16} /> Export 3MF
+                  </button>
                 </div>
               )}
               {isGear && (
@@ -287,7 +302,7 @@ export function AssetBrowser() {
                     <WearerPicker wearer={wearer} onChange={setWearer} />}
                 </div>
               )}
-              {selected && !showingOutfit && (
+              {selected && !isVehicles && !showingOutfit && (
                 <button type="button" onClick={() => setPrintDialog(true)}
                   className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-surface">
                   <Download size={16} /> Export 3MF
@@ -295,7 +310,10 @@ export function AssetBrowser() {
               )}
             </header>
           )}
-          {section === "Vehicles" && selected && panel === "lighting" && <LightingControls value={lighting} onChange={setLighting} />}
+          {isVehicles && selected && vehicleScene === "daymar" && (
+            <VehicleSceneControls locationPath={locationPath} onChange={setLocationPath} />
+          )}
+          {isVehicles && selected && panel === "lighting" && <LightingControls value={lighting} onChange={setLighting} showGrid={vehicleScene === "studio"} />}
           {section === "Vehicles" && selected && panel === "loadout" && <LoadoutControls key={`loadout-${selected.id}`} id={selected.id} value={loadout} onChange={setLoadout} />}
           {section === "Vehicles" && selected && (
             <ModelStatePicker key={`states-${selected.id}`} id={selected.id} selected={modelStates} onChange={chooseModelState} />
@@ -314,7 +332,8 @@ export function AssetBrowser() {
                   loadQuick={vehiclePreview?.loadQuick} getCachedModel={vehiclePreview?.getCachedModel}
                   onSettled={vehiclePreview?.onSettled}
                   studio retainView={showingOutfit || section === "Vehicles"} frontView={showingOutfit}
-                  lighting={section === "Vehicles" ? lighting : undefined} />
+                  lighting={isVehicles ? lighting : undefined} vehicleScene={isVehicles ? vehicleScene : undefined}
+                  locationPath={isVehicles ? locationPath : undefined} />
               </div>
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-bg-deep text-text-sub">

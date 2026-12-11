@@ -409,6 +409,23 @@ impl SubMaterial {
         })
     }
 
+    /// The sole base coat can be represented directly in bundled PBR materials.
+    pub(crate) fn single_layer_blend_base(&self) -> Option<(&MatLayer, &MatLayerSnapshot)> {
+        if self.shader_family() != ShaderFamily::LayerBlendV2 {
+            return None;
+        }
+        let mut bases = self.layers.iter().filter(|layer| {
+            ["BaseLayer1", "BaseLayer2", "BaseLayer3", "BaseLayer4"]
+                .iter()
+                .any(|name| layer.name.eq_ignore_ascii_case(name))
+        });
+        let base = bases.next()?;
+        if bases.next().is_some() {
+            return None;
+        }
+        Some((base, base.snapshot.as_ref()?))
+    }
+
     pub fn resolved_palette_color(&self, palette: Option<&TintPalette>) -> Option<[f32; 3]> {
         let palette = palette?;
         match self.palette_tint {

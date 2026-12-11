@@ -52,3 +52,47 @@ test("uses both authored finish endpoints for angle-shifting HardSurface paint",
   assert.equal(bareMetal.metalness, 1);
   assert.equal(bareMetal.roughness, 0.2);
 });
+
+test("uses the visible HardSurface layer for metalness and combines its gloss with the livery", () => {
+  const paint = new MeshStandardMaterial({ metalness: 1, roughness: 0.9 });
+  paint.userData.semantic = {
+    shader_family: "HardSurface",
+    palette: { resolved_color: [0.3, 0.02, 0.02], resolved_finish: { specular: [0.3, 0.32, 0.33], glossiness: 1 } },
+    layer_manifest: [
+      { gloss_mult: 0.64, layer_snapshot: { metallic: 0, shininess: 255 } },
+      { gloss_mult: 0.9, layer_snapshot: { metallic: 1, shininess: 255 } },
+    ],
+  };
+  const trim = new MeshStandardMaterial({ roughness: 1 - 0.84 });
+  trim.userData = { shininess: 0.84 * 255, semantic: { shader_family: "Illum" } };
+
+  applyPreviewMaterials(new Scene().add(new Mesh(new BufferGeometry(), [paint, trim])));
+
+  assert.equal(paint.metalness, 0);
+  assert.equal(paint.roughness, 0.6);
+  assert.ok(Math.abs(trim.roughness - 0.4) < 1e-8);
+});
+
+test("keeps Illum damage controls out of the base color while preserving authored vertex tint", () => {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("color", new BufferAttribute(new Uint8Array([230, 0, 190, 40]), 4, true));
+  const damageMask = new MeshStandardMaterial({ vertexColors: true, color: 0x858585 });
+  damageMask.userData.semantic = {
+    shader_family: "Illum", is_decal: false,
+    decoded_string_gen_mask: { has_vertex_colors: true, tokens: ["VERTCOLORS", "use_damage_map", "BLENDLAYER"] },
+  };
+  const decal = new MeshStandardMaterial({ vertexColors: true });
+  decal.userData.semantic = { ...damageMask.userData.semantic, is_decal: true };
+  const painted = new MeshStandardMaterial({ vertexColors: true });
+  painted.userData.semantic = {
+    shader_family: "Illum", is_decal: false,
+    decoded_string_gen_mask: { has_vertex_colors: true, tokens: ["VERTCOLORS"] },
+  };
+  applyPreviewMaterials(new Scene().add(new Mesh(geometry, [damageMask, decal, painted])));
+
+  assert.equal(damageMask.vertexColors, false);
+  assert.equal(damageMask.color.getHex(), 0x858585);
+  assert.equal(decal.vertexColors, true);
+  assert.equal(painted.vertexColors, true);
+  assert.deepEqual([...geometry.getAttribute("color").array], [230, 0, 190, 40]);
+});

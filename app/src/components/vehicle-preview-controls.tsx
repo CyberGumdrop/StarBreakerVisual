@@ -1,11 +1,15 @@
 import { useEffect, useState } from "react";
-import { listAssetLoadout, type LoadoutMount, type LoadoutOverrides } from "../lib/commands";
+import { listAssetLoadout, scanSocpaks, type LoadoutMount, type LoadoutOverrides, type SocpakDto } from "../lib/commands";
 import { defaultLighting, type PreviewLighting } from "../lib/preview-lighting";
 
 const selectStyle = "min-w-0 rounded-md border border-border bg-bg px-2 py-1.5 text-sm";
 const buttonStyle = "cursor-pointer rounded-md border border-border px-2.5 py-1.5 text-sm hover:bg-surface";
 
-export function LightingControls({ value, onChange }: { value: PreviewLighting; onChange: (value: PreviewLighting) => void }) {
+export function LightingControls({ value, onChange, showGrid = true }: {
+  value: PreviewLighting;
+  onChange: (value: PreviewLighting) => void;
+  showGrid?: boolean;
+}) {
   return (
     <div aria-label="Lighting controls" className="flex flex-wrap items-center gap-x-5 gap-y-3 border-b border-border bg-bg-alt px-4 py-3 text-sm">
       <label className="flex items-center gap-2">
@@ -29,11 +33,59 @@ export function LightingControls({ value, onChange }: { value: PreviewLighting; 
           <span aria-hidden="true" className="min-w-9 tabular-nums text-text-sub">{value[key]}{key === "azimuth" ? "°" : ""}</span>
         </label>
       ))}
-      <label className="flex items-center gap-2">
-        <input type="checkbox" checked={value.grid} onChange={(event) => onChange({ ...value, grid: event.target.checked })} />
-        Grid
-      </label>
+      {showGrid && (
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={value.grid} onChange={(event) => onChange({ ...value, grid: event.target.checked })} />
+          Grid
+        </label>
+      )}
       <button type="button" className={buttonStyle} onClick={() => onChange(defaultLighting)}>Reset lighting</button>
+    </div>
+  );
+}
+
+export function VehicleSceneControls({ locationPath, onChange }: {
+  locationPath: string;
+  onChange: (path: string) => void;
+}) {
+  const [locations, setLocations] = useState<SocpakDto[]>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    let active = true;
+    scanSocpaks("daymar").then(
+      (rows) => {
+        if (!active) return;
+        // Game-mode setup containers hold the placed geometry. Other
+        // game-mode containers can just hold entities or configuration.
+        setLocations(rows.filter(({ path }) => !/[/\\]ea[/\\]/i.test(path) || /_setup\.socpak$/i.test(path)));
+      },
+      (reason) => { if (active) setError(String(reason)); },
+    );
+    return () => { active = false; };
+  }, []);
+
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-bg-alt px-4 py-2 text-sm">
+      <label className="flex min-w-0 items-center gap-2">
+        Daymar location
+        <select className={`${selectStyle} max-w-64`} value={locationPath} onChange={(event) => onChange(event.target.value)}>
+          <option value="">Dunes preview</option>
+          {locations?.map(({ path, subcategory }) => {
+            const name = path.split(/[/\\]/).at(-1)!.replace(/(?:_setup)?\.socpak$/i, "").replaceAll("_", " ");
+            return <option key={path} value={path}>{subcategory} · {name}</option>;
+          })}
+        </select>
+      </label>
+      {error ? (
+        <span role="alert" title={error} className="text-xs text-text-sub">Could not list game locations.</span>
+      ) : !locations ? (
+        <span role="status" className="text-xs text-text-sub">Finding game locations…</span>
+      ) : (
+        <span className="text-xs text-text-sub">
+          {locationPath ? "Location geometry from your game install" : "Procedural terrain for previewing vehicles"}
+        </span>
+      )}
     </div>
   );
 }

@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { addStudioLights, defaultLighting, lightStudio } from "./preview-lighting";
+import { addStudioLights, createPreviewEnvironment, defaultLighting, lightStudio } from "./preview-lighting";
 import { applyPreviewMaterials, disposeModel } from "./preview-materials";
 
 export function createThumbnailStudio() {
@@ -13,13 +12,9 @@ export function createThumbnailStudio() {
   pixels.width = width;
   pixels.height = height;
   const sample = pixels.getContext("2d", { willReadFrequently: true });
-  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMapping = THREE.CustomToneMapping;
   const scene = new THREE.Scene();
-  const room = new RoomEnvironment();
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const environment = pmrem.fromScene(room, 0.05);
-  room.dispose();
-  pmrem.dispose();
+  const environment = createPreviewEnvironment(renderer);
   scene.environment = environment.texture;
   lightStudio(renderer, scene, addStudioLights(scene), defaultLighting);
   const camera = new THREE.OrthographicCamera();
